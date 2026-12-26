@@ -71,6 +71,7 @@ func advance_tick(state):
 		
 	var next_state = state.clone()
 	next_state.tick += 1
+	_advance_conditions(next_state)
 	
 	var route = routes[next_state.active_route_id]
 	
@@ -129,3 +130,68 @@ func _record_rejection(state, command_id, reason):
 			&"reason": reason
 		}
 	))
+
+# --- Build-out systems (deterministic) ---
+func rest(state):
+	if state.active_route_id != &"":
+		return state
+	var n = state.clone(); n.tick += 1
+	n.fatigue = maxi(0, n.fatigue - 6)
+	_advance_conditions(n)
+	n.events.append(SimulationEvent.new(Identifiers.EVENT_RESTED, n.tick, {&"fatigue": n.fatigue}))
+	return n
+
+func resupply(state):
+	if state.active_route_id != &"":
+		return state
+	var n = state.clone(); n.tick += 1
+	n.provisions = mini(24, n.provisions + 8)
+	n.fatigue = mini(20, n.fatigue + 1)
+	_advance_conditions(n)
+	n.events.append(SimulationEvent.new(Identifiers.EVENT_RESUPPLIED, n.tick, {&"provisions": n.provisions}))
+	return n
+
+func _advance_conditions(n) -> void:
+	# Deterministic weather/season cycle from tick (no RNG state to save).
+	if n.weather == Identifiers.WEATHER_BLOCKED:
+		return
+	var phase = n.tick % 16
+	var old = n.weather
+	if phase in [5, 6]:
+		n.weather = Identifiers.WEATHER_RAIN
+	elif phase == 11:
+		n.weather = Identifiers.WEATHER_STORM
+	elif phase == 14 and str(n.current_location_id) == "andean_roads":
+		n.weather = Identifiers.WEATHER_SNOW
+	else:
+		n.weather = Identifiers.WEATHER_CLEAR
+	n.season = Identifiers.SEASON_WET if (n.tick / 24) % 2 == 1 else Identifiers.SEASON_DRY
+	if n.weather != old:
+		n.events.append(SimulationEvent.new(Identifiers.EVENT_WEATHER_CHANGED, n.tick, {&"weather": n.weather, &"season": n.season}))
+
+# --- Prototype free-roam systems (still deterministic core commands) ---
+# Sprinting / steep climbing accrues fatigue through the core, not the HUD.
+func exert(state, points: int):
+	if points <= 0 or state.active_route_id != &"":
+		return state
+	var n = state.clone()
+	n.fatigue = mini(20, n.fatigue + points)
+	n.events.append(SimulationEvent.new(Identifiers.EVENT_EXERTED, n.tick, {&"fatigue": n.fatigue}))
+	return n
+
+func collect_provisions(state, amount: int):
+	if amount <= 0 or state.active_route_id != &"":
+		return state
+	var n = state.clone()
+	n.provisions = mini(24, n.provisions + amount)
+	n.events.append(SimulationEvent.new(Identifiers.EVENT_CACHE_COLLECTED, n.tick, {&"provisions": n.provisions}))
+	return n
+
+# Walking into a hub on foot syncs the core location (fast-travel origin).
+func arrive_at(state, hub_id: StringName):
+	if state.active_route_id != &"" or state.current_location_id == hub_id:
+		return state
+	var n = state.clone()
+	n.current_location_id = hub_id
+	n.events.append(SimulationEvent.new(Identifiers.EVENT_ARRIVED_ON_FOOT, n.tick, {&"destination_id": hub_id}))
+	return n

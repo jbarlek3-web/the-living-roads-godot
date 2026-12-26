@@ -9,7 +9,7 @@ extends Resource
 @export var provision_cost: int
 @export var fatigue_cost: int
 @export var permitted_seasons: Array[StringName] = [&"dry", &"wet"]
-@export var permitted_weather: Array[StringName] = [&"clear", &"storm"]
+@export var permitted_weather: Array[StringName] = [&"clear", &"storm", &"rain", &"snow"]
 
 func is_available(season, weather):
 	return permitted_seasons.has(season) and permitted_weather.has(weather)

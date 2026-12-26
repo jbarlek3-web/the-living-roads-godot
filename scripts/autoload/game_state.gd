@@ -54,3 +54,39 @@ func _broadcast_latest_events():
 		var last_event = current_state.events[-1]
 		if last_event.tick == current_state.tick:
 			event_recorded.emit(last_event)
+
+func rest() -> void:
+	current_state = simulation.rest(current_state)
+	_broadcast_latest_events(); state_changed.emit(current_state)
+
+func resupply() -> void:
+	current_state = simulation.resupply(current_state)
+	_broadcast_latest_events(); state_changed.emit(current_state)
+
+func save_game(path := "user://living_roads_save.json") -> bool:
+	var f = FileAccess.open(path, FileAccess.WRITE)
+	if f == null: return false
+	f.store_string(JSON.stringify(current_state.to_dict()))
+	return true
+
+func load_game(path := "user://living_roads_save.json") -> bool:
+	if not FileAccess.file_exists(path): return false
+	var d = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if typeof(d) != TYPE_DICTIONARY: return false
+	current_state = TravelState.from_dict(d)
+	state_changed.emit(current_state)
+	return true
+
+func apply_exertion(points: int) -> void:
+	current_state = simulation.exert(current_state, points)
+	state_changed.emit(current_state)
+
+func collect_provisions(amount: int) -> void:
+	current_state = simulation.collect_provisions(current_state, amount)
+	_broadcast_latest_events(); state_changed.emit(current_state)
+
+func sync_location_on_foot(hub_id: StringName) -> void:
+	var before = current_state.current_location_id
+	current_state = simulation.arrive_at(current_state, hub_id)
+	if current_state.current_location_id != before:
+		_broadcast_latest_events(); state_changed.emit(current_state)

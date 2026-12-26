@@ -4,36 +4,23 @@ extends Node
 static func get_routes():
 	var RouteDefinition = load("res://scripts/core/route_definition.gd")
 	var Identifiers = load("res://scripts/core/identifiers.gd")
+	var defs = [
+		[&"n_to_m", Identifiers.NORTHERN_LIVING_PLACE, Identifiers.MESOAMERICAN_CROSSROADS, 10, 4, 4],
+		[&"m_to_n", Identifiers.MESOAMERICAN_CROSSROADS, Identifiers.NORTHERN_LIVING_PLACE, 10, 4, 4],
+		[&"m_to_a", Identifiers.MESOAMERICAN_CROSSROADS, Identifiers.ANDEAN_ROADS, 14, 6, 6],
+		[&"a_to_m", Identifiers.ANDEAN_ROADS, Identifiers.MESOAMERICAN_CROSSROADS, 14, 6, 6],
+	]
 	var routes: Array = []
-	
-	# Northern -> Mesoamerican
-	var n_to_m = RouteDefinition.new()
-	n_to_m.route_id = &"n_to_m"
-	n_to_m.origin_id = Identifiers.NORTHERN_LIVING_PLACE
-	n_to_m.destination_id = Identifiers.MESOAMERICAN_CROSSROADS
-	n_to_m.duration_ticks = 4
-	n_to_m.provision_cost = 4
-	n_to_m.fatigue_cost = 4
-	routes.append(n_to_m)
-	
-	# Mesoamerican -> Andean
-	var m_to_a = RouteDefinition.new()
-	m_to_a.route_id = &"m_to_a"
-	m_to_a.origin_id = Identifiers.MESOAMERICAN_CROSSROADS
-	m_to_a.destination_id = Identifiers.ANDEAN_ROADS
-	m_to_a.duration_ticks = 6
-	m_to_a.provision_cost = 6
-	m_to_a.fatigue_cost = 6
-	routes.append(m_to_a)
-	
-	# Andean -> Mesoamerican
-	var a_to_m = RouteDefinition.new()
-	a_to_m.route_id = &"a_to_m"
-	a_to_m.origin_id = Identifiers.ANDEAN_ROADS
-	a_to_m.destination_id = Identifiers.MESOAMERICAN_CROSSROADS
-	a_to_m.duration_ticks = 6
-	a_to_m.provision_cost = 6
-	a_to_m.fatigue_cost = 6
-	routes.append(a_to_m)
-	
+	for d in defs:
+		var r = RouteDefinition.new()
+		r.route_id = d[0]; r.origin_id = d[1]; r.destination_id = d[2]
+		r.duration_ticks = d[3]; r.provision_cost = d[4]; r.fatigue_cost = d[5]
+		routes.append(r)
 	return routes
+
+static func region_label(id) -> String:
+	match str(id):
+		"northern_living_place": return "Northern Living Place"
+		"mesoamerican_crossroads": return "Mesoamerican Crossroads"
+		"andean_roads": return "Andean Roads"
+	return str(id).replace("_", " ").capitalize()

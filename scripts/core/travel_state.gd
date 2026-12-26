@@ -30,3 +30,27 @@ func clone():
 	new_state.processed_command_ids = processed_command_ids.duplicate()
 	new_state.events = events.duplicate()
 	return new_state
+
+func to_dict() -> Dictionary:
+	return {
+		"current_location_id": str(current_location_id),
+		"active_route_id": str(active_route_id),
+		"progress_ticks": progress_ticks,
+		"provisions": provisions, "fatigue": fatigue,
+		"season": str(season), "weather": str(weather), "tick": tick,
+		"completed_route_ids": completed_route_ids.keys().map(func(k): return str(k)),
+	}
+
+static func from_dict(d: Dictionary):
+	var s = load("res://scripts/core/travel_state.gd").new()
+	s.current_location_id = StringName(d.get("current_location_id", "northern_living_place"))
+	s.active_route_id = StringName(d.get("active_route_id", ""))
+	s.progress_ticks = int(d.get("progress_ticks", 0))
+	s.provisions = int(d.get("provisions", 12))
+	s.fatigue = int(d.get("fatigue", 2))
+	s.season = StringName(d.get("season", "dry"))
+	s.weather = StringName(d.get("weather", "clear"))
+	s.tick = int(d.get("tick", 0))
+	for k in d.get("completed_route_ids", []):
+		s.completed_route_ids[StringName(k)] = true
+	return s
