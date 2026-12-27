@@ -15,6 +15,7 @@ const ProcAudio = preload("res://scripts/presentation/proc_audio.gd")
 const Settings = preload("res://scripts/presentation/settings.gd")
 const LlmGuide = preload("res://scripts/core/llm_guide.gd")
 const PROP_DIR := "res://assets/polyfork/"
+const VERSION := "v3.1"
 const HUB_FILES := {
 	"northern_living_place": "res://assets/blender/hub_northern.glb",
 	"mesoamerican_crossroads": "res://assets/blender/hub_mesoamerican.glb",
@@ -143,7 +144,7 @@ func _ready() -> void:
 	_maybe_show_title()
 	_compute_leg_costs()
 	_update_objective_hud()
-	print("PROTOTYPE2 hubs 3 caches %d bundles %d viewpoints %d stations %d npcs %d road_baked %d leg_costs %s" % [caches.size(), bundles.size(), viewpoints.size(), stations.size(), npcs.size(), baked_points.size(), str(leg_costs)])
+	print("LIVING_ROADS ", VERSION, " PROTOTYPE2 hubs 3 caches %d bundles %d viewpoints %d stations %d npcs %d road_baked %d leg_costs %s" % [caches.size(), bundles.size(), viewpoints.size(), stations.size(), npcs.size(), baked_points.size(), str(leg_costs)])
 	ambience = AudioStreamPlayer.new()
 	ambience.volume_db = -16.0
 	add_child(ambience)
@@ -511,7 +512,7 @@ func _fallback_hub(pos: Vector3, id: String) -> void:
 		roof.rotation.z = 0.16
 
 func _hub_spawn(id: String) -> Vector3:
-	var pos: Vector3 = HUBS[id]
+	var pos: Vector3 = HUBS.get(id, HUBS["northern_living_place"])
 	pos += Vector3(2.5, 0, 7.0)
 	pos.y = height_at(pos.x, pos.z) + 0.2
 	return pos
@@ -926,7 +927,8 @@ func _build_quest_sites() -> void:
 	quest_marker.visible = false
 	parcel_node = _place_prop("grain-sack-401d96",
 		(HUBS["andean_roads"] as Vector3) + Vector3(1.6, 0, 9.5), 0.4, false)
-	parcel_node.visible = false
+	if parcel_node:
+		parcel_node.visible = false
 
 const NPC_TINTS := {
 	"northern_living_place": Color(0.45, 0.62, 0.5),
@@ -1013,6 +1015,18 @@ func _build_animals() -> void:
 			"guide": false, "index": 100 + npcs.size(), "seed": 3000 + npcs.size() * 53,
 			"animal": true, "flee": d[4]})
 
+func _npc_label(fig: Node3D, text: String, guide := false) -> void:
+	var label := Label3D.new()
+	label.name = "GuideLabel" if guide else "NpcLabel"
+	label.text = text
+	label.font_size = 44
+	label.pixel_size = 0.005
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.modulate = Color(1, 0.94, 0.8)
+	label.outline_size = 10
+	label.position = Vector3(0, 2.25, 0)
+	fig.add_child(label)
+
 func _build_npcs() -> void:
 	# 2 villagers + 1 guide per hub. No collision bodies at all (layer/mask
 	# concern moot): NPCs can never block the player or the playthrough.
@@ -1026,6 +1040,7 @@ func _build_npcs() -> void:
 			home.y = height_at(home.x, home.z)
 			fig.position = home
 			add_child(fig)
+			_npc_label(fig, "Villager")
 			npcs.append({"node": fig, "hub": hub, "home": home, "target": home,
 				"speed": 1.2, "pause": rng.randf_range(0.5, 3.0), "phase": rng.randf() * TAU,
 				"guide": false, "index": idx, "seed": 1000 + idx * 37})
@@ -1038,6 +1053,7 @@ func _build_npcs() -> void:
 		gpos.y = height_at(gpos.x, gpos.z)
 		gfig.position = gpos
 		add_child(gfig)
+		_npc_label(gfig, LlmGuide.persona_name(hub) + " (guide)", true)
 		npcs.append({"node": gfig, "hub": hub, "home": gpos, "target": gpos,
 			"speed": 0.0, "pause": 0.0, "phase": 0.0, "guide": true,
 			"index": idx, "seed": 2000 + idx})
@@ -1160,6 +1176,7 @@ func _build_hud() -> void:
 	_btn(row2, "Save", func(): _save_game())
 	_btn(row2, "Load", func(): _load_game())
 	_btn(row2, "Reset", func(): _reset_prototype())
+	_btn(row2, "Settings", func(): _set_pause(true))
 	journal = RichTextLabel.new()
 	journal.custom_minimum_size = Vector2(368, 200)
 	journal.scroll_following = true
@@ -1236,7 +1253,7 @@ func _build_hud() -> void:
 func _btn(parent: Control, text: String, fn: Callable) -> void:
 	var b := Button.new()
 	b.text = text
-	b.custom_minimum_size = Vector2(104, 38)
+	b.custom_minimum_size = Vector2(86, 38)
 	b.pressed.connect(fn)
 	parent.add_child(b)
 
@@ -1447,16 +1464,25 @@ func _build_overlays(layer: CanvasLayer) -> void:
 	title_panel = _overlay_panel(layer, 560, 520)
 	var tvb := _overlay_vbox(title_panel)
 	_overlay_label(tvb, "THE LIVING ROADS", 40, Color(1.0, 0.88, 0.62))
-	_overlay_label(tvb, "A return road in three gateways", 18, Color(0.85, 0.82, 0.74))
+	_overlay_label(tvb, "A return road in three gateways  ·  " + VERSION, 18, Color(0.85, 0.82, 0.74))
 	_overlay_label(tvb, "Walk the road south with the caches, then carry the return road home: parcel, bundles, and the guide's last word.", 15)
 	_overlay_btn(tvb, "Continue", func(): _title_continue())
 	_overlay_btn(tvb, "New Journey", func():
 		_reset_prototype()
 		_dismiss_title())
+	_overlay_btn(tvb, "Settings (Ollama guide)", func():
+		_dismiss_title()
+		_set_pause(true))
 	_overlay_label(tvb, "WASD / left stick — move · Shift / LT — sprint\nSpace / A — jump · E / X — interact · M / Y — map\nDrag / right stick — orbit · wheel / LB RB — zoom · Esc / Start — pause", 14, Color(0.8, 0.78, 0.7))
 	# Pause + settings
 	pause_panel = _overlay_panel(layer, 560, 856)
+	var pause_scroll := ScrollContainer.new()
+	pause_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	pause_panel.add_child(pause_scroll)
 	var pvb := _overlay_vbox(pause_panel)
+	pause_panel.remove_child(pvb)
+	pvb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pause_scroll.add_child(pvb)
 	_overlay_label(pvb, "PAUSED", 30, Color(1.0, 0.88, 0.62))
 	_overlay_btn(pvb, "Resume", func(): _set_pause(false))
 	settings_box = VBoxContainer.new()
@@ -1672,12 +1698,20 @@ func _dismiss_title() -> void:
 		title_panel.visible = false
 
 func _title_continue() -> void:
+	_dismiss_title()
 	if FileAccess.file_exists("user://living_roads_save.json"):
 		_load_game()
-	_dismiss_title()
+	# Title slow-orbit heading must not carry into gameplay: NPCs/guide
+	# can end up behind camera/buildings (Harvey v3 playtest).
+	cam_yaw = PI
+	cam_pitch = 0.48
+	cam_dist = 15.0
+	if player:
+		cam_target = player.global_position + Vector3(0, 2.2, 0)
 
 func _set_pause(on: bool) -> void:
 	pause_open = on
+	get_viewport().gui_release_focus()
 	if pause_panel:
 		pause_panel.visible = on
 		if on:
@@ -2523,10 +2557,16 @@ func _input(event: InputEvent) -> void:
 		last_input_joypad = true
 	elif event is InputEventKey or event is InputEventMouseButton:
 		last_input_joypad = false
-
-func _unhandled_input(event: InputEvent) -> void:
-	# Esc stack: dialogue > pause > title. Esc never quits directly.
+	# Esc handled in _input, ahead of GUI: a focused LineEdit (Ollama
+	# endpoint/model, AI question) otherwise eats Esc before
+	# _unhandled_input and pause appears dead (Harvey v3 playtest).
 	if event.is_action_pressed("pause_game"):
+		_handle_pause_key()
+		get_viewport().set_input_as_handled()
+
+func _handle_pause_key() -> void:
+	# Esc stack: dialogue > pause > title. Esc never quits directly.
+	if true:
 		if dialogue.open and ai_pending:
 			_cancel_ai()
 			ai_mode = "main"
@@ -2544,10 +2584,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif dialogue.open:
 			_close_dialogue()
 		elif title_open:
-			pass
+			# Esc on title reaches settings (README: Esc > Settings).
+			_dismiss_title()
+			_set_pause(true)
 		else:
 			_set_pause(not pause_open)
 		return
+
+func _unhandled_input(event: InputEvent) -> void:
 	if title_open:
 		if event.is_action_pressed("interact") or event.is_action_pressed("jump"):
 			_title_continue()

@@ -276,3 +276,31 @@ llama3.2:3b unknown until he runs it (adversarial live-model rows in
 design spec still to run there); conversation memory session-only;
 whole-reply only, no streaming/TTS/STT yet; Windows exe unsigned, not
 run on Windows (Linux twin boot-tested).
+
+## v3.1 bugfix (2026-12-27) — Harvey Windows playtest
+
+Report: clicked Continue, "no NPCs, Esc did nothing, couldn't test
+Ollama". Not reproduced as missing content: shipped v3 exe PCK contains
+all NPC GLBs/scripts (parsed, 359 files), Linux twin + extracted Windows
+PCK fresh-profile boot print npcs 13, Continue with v2 save/settings
+works in sim. Real defects found and fixed regardless:
+- Esc on title screen was a deliberate no-op and title had no Settings
+  button, while README said "Esc > Settings". Now Esc on title opens
+  pause/settings; visible "Settings (Ollama guide)" button on title and
+  Settings button in HUD.
+- Focused LineEdit (Ollama endpoint/model, AI question) ate Esc before
+  _unhandled_input. Pause handling moved to _input ahead of GUI, focus
+  released on pause open/close.
+- Continue inherited title slow-orbit camera heading (NPCs/guide could
+  be behind camera/buildings). Continue now resets cam_yaw/pitch/dist.
+- NPCs unlabeled/small at spawn: guide name labels (Wren/Marta/Tomas)
+  + Villager labels added. Version stamp v3.1 on title + boot log;
+  Windows exe renamed TheLivingRoads-v3.1.exe (all prior zips shipped
+  identically named exes — old-exe confusion possible).
+- Pause panel scrollable; corrupt/invalid-location save falls back to
+  Northern instead of script-erroring; parcel prop null-guarded;
+  title dismisses before load so a load error cannot trap it.
+Regression: tests/regression_sim.tscn (25 checks, real Input.parse_
+input_event path: title Esc, LineEdit-focus Esc, Continue v2-save/no-
+save/New Journey, camera reset, invalid save, NPC count/labels) —
+title-Esc/LineEdit-Esc/labels failed pre-fix, all pass post-fix.

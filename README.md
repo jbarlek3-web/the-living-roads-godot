@@ -10,7 +10,7 @@ See **PROTOTYPE_NOTES.md** for controls, systems, and credits (CREDITS.md).
 
 - **Direct control**: WASD/arrows or gamepad move, Shift/LT sprint, Space/A
   jump, E/X interact, drag/right-stick orbit, wheel/LB-RB zoom, M/Y minimap,
-  Esc/Start pause + settings. Title screen on launch.
+  Esc/Start pause + settings (also Settings buttons on title screen and HUD). Title screen on launch (v3.1).
 - **Chapter 1**: 3 caches → Crossroads → Andean Roads.
 - **Chapter 2 "The Return Road"**: parcel delivery Andean → Crossroads
   market, gather 3 supply bundles off-road, deliver to Northern, report to

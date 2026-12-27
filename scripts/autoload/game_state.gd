@@ -85,6 +85,8 @@ func load_game(path := "user://living_roads_save.json") -> bool:
 	var d = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if typeof(d) != TYPE_DICTIONARY: return false
 	current_state = TravelState.from_dict(d)
+	if str(current_state.current_location_id) not in ["northern_living_place", "mesoamerican_crossroads", "andean_roads"]:
+		current_state.current_location_id = &"northern_living_place" # corrupt save fallback
 	state_changed.emit(current_state)
 	return true
 

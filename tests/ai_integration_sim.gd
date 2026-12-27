@@ -47,7 +47,7 @@ func _run() -> void:
 		var ev := InputEventAction.new()
 		ev.action = "pause_game"
 		ev.pressed = true
-		world._unhandled_input(ev)
+		world._handle_pause_key()
 		var line_after_cancel: String = world.dialogue.line
 		await get_tree().create_timer(1.5).timeout
 		var okc: bool = not world.ai_pending \
