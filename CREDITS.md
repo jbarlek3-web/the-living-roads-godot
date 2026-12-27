@@ -93,3 +93,28 @@ barrel, crate, lantern post and tent are the safest fits.
   mcda-suitability-analysis, geo-data-engineering — method only, see
   PROTOTYPE_NOTES.md.
 - GameDev-Resources (link list): reference only, nothing downloaded.
+
+## Polyfork v2 additions (iteration 2, 2026-12-26)
+
+Ten more free low-poly GLBs from the public Polyfork catalog (plain HTTPS
+catalog JSON + GLB only; no npm/npx, no `.mjs`). Mesh files CC BY 4.0:
+
+- Grain Sack by Polyfork (https://polyfork.dev/asset/grain-sack-401d96), CC BY 4.0 — parcel/bundle item
+- Pack Donkey by Polyfork (https://polyfork.dev/asset/pack-donkey-c69029), CC BY 4.0 — Crossroads pack animal (rigged Walk/Idle/Run)
+- Forest Deer by Polyfork (https://polyfork.dev/asset/forest-deer-fe648d), CC BY 4.0 — northern forest ambient (rigged)
+- Red Fox by Polyfork (https://polyfork.dev/asset/red-fox-5c3bc0), CC BY 4.0 — road-edge ambient (rigged)
+- Goat by Polyfork (https://polyfork.dev/asset/goat-base), CC BY 4.0 — Andean ambient (rigged)
+- Male Villager by Polyfork (https://polyfork.dev/asset/villager-40255c), CC BY 4.0 — villager/guide NPC (rigged Idle/Walk/Run)
+- Merchant by Polyfork (https://polyfork.dev/asset/merchant-6f606b), CC BY 4.0 — market/guide NPC (rigged)
+- Village Well by Polyfork (https://polyfork.dev/asset/village-well-f8e361), CC BY 4.0 — hub dressing
+- Split-Rail Fence Run by Polyfork (https://polyfork.dev/asset/split-rail-fence-run-87da39), CC BY 4.0 — Northern fence
+- Split-Log Bench by Polyfork (https://polyfork.dev/asset/split-log-bench-289780), CC BY 4.0 — viewpoints
+
+SHA-256 (verified by scout): grain-sack `b22b989a…4437164`, pack-donkey
+`617bff25…dda92d0`, forest-deer `5a6247d8…422aeb`, red-fox `d7984860…cf45641e`,
+goat `38d7319b…add6`, villager `492af280…462`, merchant `ae9fe724…f076d`,
+village-well `080e135a…cf8516`, fence `5fd55218…4986c0`, bench `62c8f1db…3d943da`.
+Full hashes in staging scout credits. Generalized figures only; culturally
+specific kits rejected per the design boundary.
+- Townswoman by Polyfork (https://polyfork.dev/asset/townswoman-5aa87f), CC BY 4.0 — villager NPC (rigged)
+- Older Woman with a Basket by Polyfork (https://polyfork.dev/asset/older-woman-with-a-basket-base), CC BY 4.0 — villager NPC (rigged)

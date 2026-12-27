@@ -83,3 +83,67 @@ static func route_cost(distance_m: float, climb_m: float, descent_m: float,
 		"weather_factor": wf, "cost": cost, "effort_m": effort_m,
 		"walk_minutes": effort_m / (BASE_WALK_SPEED * 60.0),
 	}
+
+# --- Weather gameplay (v2): free-roam factors consistent with route cost ---
+# Route-cost multipliers above (rain 1.15 / storm 1.35 / snow 1.25) are the
+# inverse of roughly these speed factors, so readout and legs agree.
+static func weather_speed_factor(weather: String, effects_on := true) -> float:
+	if not effects_on:
+		return 1.0
+	match weather:
+		"rain": return 0.93
+		"storm": return 0.86
+		"snow": return 0.89
+		"blocked": return 0.71
+		_: return 1.0
+
+static func weather_stamina_factor(weather: String, effects_on := true) -> float:
+	if not effects_on:
+		return 1.0
+	match weather:
+		"rain": return 1.15
+		"storm": return 1.35
+		"snow": return 1.25
+		"blocked": return 1.5
+		_: return 1.0
+
+# Storm gusts: horizontal push acceleration (m/s^2), 0 in other weather.
+static func gust_strength(weather: String) -> float:
+	return 0.6 if weather == "storm" else 0.0 # m/s lateral push, sprint/airborne only
+
+static func is_bad_weather(weather: String) -> bool:
+	return weather in ["rain", "storm", "snow", "blocked"]
+
+# Extra fatigue recovered resting sheltered (campfire/tent) in bad weather.
+static func shelter_rest_bonus(weather: String) -> int:
+	return 3 if is_bad_weather(weather) else 0 # total rest -9 sheltered
+
+# Deterministic weather cycle, mirroring TravelSimulation._advance_conditions
+# (phase = tick % 16; snow only materialises at the Andean hub).
+static func weather_at_tick(tick: int, location_id: String) -> String:
+	var phase := tick % 16
+	if phase in [5, 6]:
+		return "rain"
+	if phase == 11:
+		return "storm"
+	if phase == 14 and location_id == "andean_roads":
+		return "snow"
+	return "clear"
+
+# Forecast: first different weather within the next `horizon` ticks.
+# Returns {"weather": String, "in_ticks": int} or {} if steady.
+static func forecast(tick: int, location_id: String, horizon := 8) -> Dictionary:
+	var now := weather_at_tick(tick, location_id)
+	for i in range(1, horizon + 1):
+		var w := weather_at_tick(tick + i, location_id)
+		if w != now:
+			return {"weather": w, "in_ticks": i}
+	return {}
+
+static func forecast_text(tick: int, location_id: String) -> String:
+	var f := forecast(tick, location_id)
+	if f.is_empty():
+		return "Forecast: %s holding." % weather_at_tick(tick, location_id)
+	if f.weather == "clear":
+		return "Forecast: clearing soon."
+	return "Forecast: %s expected soon." % f.weather

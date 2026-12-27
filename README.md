@@ -8,9 +8,15 @@ See **PROTOTYPE_NOTES.md** for controls, systems, and credits (CREDITS.md).
 
 ## Features
 
-- **Direct control**: WASD/arrows move, Shift sprint, Space jump, E interact,
-  mouse drag orbit, wheel zoom, M minimap. Objective: 3 caches → Crossroads
-  → Andean Roads.
+- **Direct control**: WASD/arrows or gamepad move, Shift/LT sprint, Space/A
+  jump, E/X interact, drag/right-stick orbit, wheel/LB-RB zoom, M/Y minimap,
+  Esc/Start pause + settings. Title screen on launch.
+- **Chapter 1**: 3 caches → Crossroads → Andean Roads.
+- **Chapter 2 "The Return Road"**: parcel delivery Andean → Crossroads
+  market, gather 3 supply bundles off-road, deliver to Northern, report to
+  the Crossroads guide. Living hubs (villagers, guides with dialogue,
+  animals), weather that slows free-roam (rain/storm/snow, gusts, shelter
+  rest, forecast), 3 optional viewpoints, procedural footsteps/chimes.
 - **Three-Region Travel**: Journey between the Northern Living Place, Mesoamerican Crossroads, and Andean Roads (on foot or fast-travel).
 - **Deterministic Simulation**: Travel progress, provision consumption, and fatigue are calculated by a pure domain kernel.
 - **Bounded NPC Interaction**: Consult a regional guide for authored, non-authoritative advice.

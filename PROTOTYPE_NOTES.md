@@ -152,3 +152,67 @@ Packaging note: project zip deliberately keeps `screenshots/` (verification
 evidence, ~17 MB) and the `.blend` source; `.godot/` cache and nested zips
 are excluded. QA package checker: PASS for both zips (those two warnings
 accepted).
+
+## Iteration 2 — "The Return Road" (2026-12-26)
+
+Chapter 2 quest chain after Chapter 1 completion (v1 saves migrate: a
+completed v1 sidecar loads straight into parcel pickup; core save format
+unchanged, objective sidecar is version 2):
+
+1. Collect the parcel at the Andean guide, deliver to the Crossroads
+   market stall (+4 provisions).
+2. Gather 3 supply bundles at marked side sites off the road (stone-post
+   side trails, teal minimap squares), deliver to the Northern crates
+   (+6 provisions).
+3. Report to the Crossroads guide: completion time + stats summary
+   (distance walked, caches, deliveries, rests, resupplies, fast-travels,
+   guide talks, viewpoints). Delivery always needs E at the station, even
+   after fast-travel.
+
+Living hubs: 2 villagers + 1 guide per hub (Polyfork rigged characters,
+CC BY, wandering waypoint loops, pause/face player near, no collision),
+pack donkey at the Crossroads, deer/fox/goat ambient animals (deer and fox
+flee). E on a guide opens dialogue (route advice with real route costs,
+weather forecast, quest hint with compass direction, leave; arrows/W/S +
+E/Enter, Esc/B closes). E on a villager gives a short line.
+
+Weather gameplay: free-roam conditions tick every 40 s (paused in
+title/pause/dialogue/fast-travel), so weather actually changes on foot.
+Rain speed ×0.93, storm ×0.86 + gusts at a sprint/airborne, snow ×0.89
+(snow only settles at the Andean Roads, per the core cycle); stamina drain
+×1.15/×1.35/×1.25; sheltered campfire rest in bad weather recovers
+fatigue −9 instead of −6. Forecast line in HUD/journal; forecast never
+promises snow outside the high road. Accessibility toggles in settings
+disable weather factors/gusts.
+
+Title screen (Continue/New Journey, controls), Esc/P/Start pause menu with
+settings persisted to `user://living_roads_settings.cfg` (master volume,
+camera sensitivity, invert Y, shadows, minimap, weather effects, gusts),
+save/load/reset/quit. Gamepad: left stick move (analog), right stick
+orbit, LT/LB sprint, A jump, X interact, Y minimap, LB/RB zoom, Start
+pause, B back. Prompts switch [E]/[X] by last input device.
+
+Audio is procedural (synthesized WAV, no files): surface footsteps
+(dirt/grass/stone/wet/snow), pickup/quest/viewpoint/completion chimes,
+dialogue blips, daytime birds in the green biomes, biome/weather ambience.
+
+Viewpoints: 3 optional marked overlooks (Northern River, Crossroads
+Basin, Andean Terrace) with benches; reaching one logs a journal entry and
+a minimap checkmark, counted in chapter stats.
+
+Verification v2: 19/19 headless tests (quest state machine, v1→v2 save
+migration, forecast incl. snow gate, weather factors, pass-time/shelter,
+dialogue state, stats, settings) and a simulated playthrough completing
+both chapters end-to-end (1,318 m walked, storm/clear sprint ratio 0.89,
+save/reset/load mid-quest, dialogue/pause open-close, fast-travel sync).
+Screenshots `screenshots/v2_*.png` (title, dialogue, NPCs, delivery,
+bundle, storm, viewpoint, pause) inspected.
+
+Honest limits v2: NPCs have no collision and simple waypoint wandering
+(no pathfinding around buildings); dialogue is authored lines + live
+core numbers, not a conversation system; animal/NPC animation is
+Idle/Walk/Run only; gamepad verified by input-map construction, not on
+physical hardware here; Windows exe unsigned and not run on Windows
+(Linux twin boot-tested); parcel/bundles are grain-sack models (catalog
+has no parcel); viewpoint sightlines checked by screenshot, not a formal
+viewshed raster.

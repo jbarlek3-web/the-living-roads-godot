@@ -55,8 +55,19 @@ func _broadcast_latest_events():
 		if last_event.tick == current_state.tick:
 			event_recorded.emit(last_event)
 
-func rest() -> void:
-	current_state = simulation.rest(current_state)
+func rest(shelter_bonus: int = 0) -> void:
+	current_state = simulation.rest(current_state, shelter_bonus)
+	_broadcast_latest_events(); state_changed.emit(current_state)
+
+func advance_conditions() -> void:
+	var before = current_state.weather
+	current_state = simulation.advance_conditions(current_state)
+	if current_state.weather != before:
+		_broadcast_latest_events()
+	state_changed.emit(current_state)
+
+func record_quest_event(kind: StringName, message: String) -> void:
+	current_state = simulation.record_event(current_state, kind, {&"message": message})
 	_broadcast_latest_events(); state_changed.emit(current_state)
 
 func resupply() -> void:

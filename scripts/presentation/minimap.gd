@@ -8,6 +8,7 @@ extends Control
 var road_points: PackedVector2Array = PackedVector2Array() # world XZ
 var hubs: Array = [] # {pos: Vector2, label: String, color: Color, current: bool}
 var caches: Array = [] # {pos: Vector2, taken: bool}
+var markers: Array = [] # {pos, shape: diamond|square|star|check|triangle, color, taken}
 var player_pos := Vector2.ZERO
 var player_dir := Vector2(0, 1) # world XZ heading
 var world_extent := 235.0
@@ -52,6 +53,8 @@ func _draw() -> void:
 			col.a = alpha
 			draw_colored_polygon(diamond, col)
 			draw_polyline(diamond, Color.WHITE, 1.2, true)
+	for mk in markers:
+		_draw_marker(mk, alpha)
 	for h in hubs:
 		var m := _to_map(h.pos)
 		if h.get("current", false):
@@ -87,5 +90,40 @@ func _draw() -> void:
 	draw_rect(Rect2(b0 + Vector2(seg, 0), Vector2(seg, 4)), Color.WHITE)
 	draw_rect(Rect2(b0, Vector2(seg * 2, 4)), COL_TEXT, false, 1.0)
 	draw_string(font, b0 + Vector2(seg * 2 + 5, 5), "50 m", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, COL_TEXT)
-	draw_string(font, Vector2(8, size.y - 6), "◆ cache   ● hub   ▲ you · fictional terrain",
+	draw_string(font, Vector2(8, size.y - 6), "◆ cache ■ bundle ★ quest ✓ view ● hub ▲ you",
 		HORIZONTAL_ALIGNMENT_LEFT, -1, 10, COL_TEXT)
+
+
+func _draw_marker(mk: Dictionary, alpha: float) -> void:
+	var m := _to_map(mk.pos)
+	var col: Color = mk.get("color", COL_CACHE)
+	if mk.get("taken", false):
+		col = COL_TAKEN
+	else:
+		col.a = alpha
+	match str(mk.get("shape", "diamond")):
+		"square":
+			draw_rect(Rect2(m - Vector2(5, 5), Vector2(10, 10)), col)
+			draw_rect(Rect2(m - Vector2(5, 5), Vector2(10, 10)), Color.WHITE, false, 1.2)
+		"star":
+			var pts := PackedVector2Array()
+			for i in 11:
+				var ang := -PI / 2.0 + i * PI / 5.0
+				var r := 8.0 if i % 2 == 0 else 3.4
+				pts.append(m + Vector2(cos(ang), sin(ang)) * r)
+			draw_colored_polygon(pts, col)
+			draw_polyline(pts, Color.WHITE, 1.2, true)
+		"check":
+			draw_polyline(PackedVector2Array([m + Vector2(-6, 0), m + Vector2(-2, 5),
+				m + Vector2(7, -6)]), col, 2.6, true)
+		"triangle":
+			var tri := PackedVector2Array([m + Vector2(0, -7), m + Vector2(6, 5),
+				m + Vector2(-6, 5), m + Vector2(0, -7)])
+			draw_colored_polygon(tri, col)
+			draw_polyline(tri, Color.WHITE, 1.2, true)
+		_:
+			var d := 6.0
+			var diamond := PackedVector2Array([m + Vector2(0, -d), m + Vector2(d, 0),
+				m + Vector2(0, d), m + Vector2(-d, 0), m + Vector2(0, -d)])
+			draw_colored_polygon(diamond, col)
+			draw_polyline(diamond, Color.WHITE, 1.2, true)

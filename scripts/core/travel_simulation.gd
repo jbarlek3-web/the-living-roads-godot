@@ -132,13 +132,28 @@ func _record_rejection(state, command_id, reason):
 	))
 
 # --- Build-out systems (deterministic) ---
-func rest(state):
+func rest(state, shelter_bonus: int = 0):
 	if state.active_route_id != &"":
 		return state
 	var n = state.clone(); n.tick += 1
-	n.fatigue = maxi(0, n.fatigue - 6)
+	n.fatigue = maxi(0, n.fatigue - 6 - maxi(0, shelter_bonus))
 	_advance_conditions(n)
-	n.events.append(SimulationEvent.new(Identifiers.EVENT_RESTED, n.tick, {&"fatigue": n.fatigue}))
+	n.events.append(SimulationEvent.new(Identifiers.EVENT_RESTED, n.tick,
+		{&"fatigue": n.fatigue, &"sheltered": shelter_bonus > 0}))
+	return n
+
+# Ambient time pass in free-roam: one deterministic conditions tick.
+func advance_conditions(state):
+	if state.active_route_id != &"":
+		return state
+	var n = state.clone(); n.tick += 1
+	_advance_conditions(n)
+	return n
+
+# Quest/viewpoint journal events through the core event stream.
+func record_event(state, kind: StringName, payload: Dictionary):
+	var n = state.clone()
+	n.events.append(SimulationEvent.new(kind, n.tick, payload))
 	return n
 
 func resupply(state):

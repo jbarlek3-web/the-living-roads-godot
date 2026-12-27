@@ -10,6 +10,9 @@ const HUBS := {
 const TerrainCost = preload("res://scripts/core/terrain_cost.gd")
 const ObjectiveState = preload("res://scripts/core/objective_state.gd")
 const Minimap = preload("res://scripts/presentation/minimap.gd")
+const DialogueState = preload("res://scripts/core/dialogue_state.gd")
+const ProcAudio = preload("res://scripts/presentation/proc_audio.gd")
+const Settings = preload("res://scripts/presentation/settings.gd")
 const PROP_DIR := "res://assets/polyfork/"
 const HUB_FILES := {
 	"northern_living_place": "res://assets/blender/hub_northern.glb",
@@ -70,6 +73,35 @@ var stamina_bar: ProgressBar
 var cost_label: Label
 var minimap: Control
 var minimap_timer := 0.0
+# --- v2 state ---
+var bundles: Array = [] # {id, pos, node, marker, props}
+var viewpoints: Array = [] # {id, pos, node, marker, label, name, journal}
+var npcs: Array = [] # {node, hub, home, target, speed, pause, phase, guide}
+var dialogue = DialogueState.new()
+var dialogue_hub := ""
+var sfx: Node
+var settings = Settings.new()
+var title_open := false
+var pause_open := false
+var title_panel: PanelContainer
+var pause_panel: PanelContainer
+var dialogue_panel: PanelContainer
+var dialogue_title: Label
+var dialogue_body: Label
+var dialogue_choices: VBoxContainer
+var settings_box: VBoxContainer
+var weather_timer := 0.0
+var gust_hint_shown := false
+var step_acc := 0.0
+var bird_timer := 6.0
+var ambience_timer := 0.0
+var quest_marker: Node3D
+var parcel_node: Node3D
+var stall_pos := Vector3.ZERO
+var last_input_joypad := false
+var title_dismissed := false
+var hud_layer: CanvasLayer
+var forecast_label: Label
 
 func _ready() -> void:
 	rng.seed = 12345
@@ -83,11 +115,18 @@ func _ready() -> void:
 	_build_hubs()
 	_build_traveler()
 	_build_props_stations_caches()
+	_build_quest_sites()
+	_build_npcs()
 	_build_particles()
+	sfx = ProcAudio.new()
+	add_child(sfx)
+	settings.load_settings()
 	_build_hud()
+	_apply_settings()
+	_maybe_show_title()
 	_compute_leg_costs()
 	_update_objective_hud()
-	print("PROTOTYPE hubs 3 caches %d stations %d road_baked %d leg_costs %s" % [caches.size(), stations.size(), baked_points.size(), str(leg_costs)])
+	print("PROTOTYPE2 hubs 3 caches %d bundles %d viewpoints %d stations %d npcs %d road_baked %d leg_costs %s" % [caches.size(), bundles.size(), viewpoints.size(), stations.size(), npcs.size(), baked_points.size(), str(leg_costs)])
 	ambience = AudioStreamPlayer.new()
 	ambience.volume_db = -16.0
 	add_child(ambience)
@@ -97,12 +136,15 @@ func _ready() -> void:
 	_add_journal("Welcome to the Living Roads. You are on foot at the Northern Living Place.")
 	_add_journal("Objective: collect 3 provision caches along the road south, reach the Crossroads, then the Andean Roads.")
 	_add_journal(_route_cost_text("northern_living_place", "mesoamerican_crossroads"))
+	_add_journal(TerrainCost.forecast_text(GameState.current_state.tick, "northern_living_place"))
 	var args := OS.get_cmdline_user_args()
 	if "--auto-travel" in args:
 		GameState.execute_travel_command(&"n_to_m")
 	for a in args:
 		if a.begins_with("--place="):
 			_apply_place(a.trim_prefix("--place="))
+	if "--shot-title" in args:
+		_show_title(true)
 	for a in args:
 		if a.begins_with("--shot="):
 			_take_shot(a.trim_prefix("--shot="))
@@ -559,6 +601,10 @@ const PROP_COLLISION := {
 	"market-stall-94937d": Vector3(2.0, 2.1, 1.2),
 	"lantern-post-f47665": Vector3(0.45, 2.4, 0.45),
 	"stone-cairn-a9bf48": Vector3(1.0, 1.35, 1.0),
+	"grain-sack-401d96": Vector3(0.6, 0.73, 0.55),
+	"village-well-f8e361": Vector3(1.9, 1.1, 1.5),
+	"split-rail-fence-run-87da39": Vector3(2.0, 1.2, 0.25),
+	"split-log-bench-289780": Vector3(2.0, 0.5, 0.55),
 }
 
 func _place_prop(prop_id: String, pos: Vector3, yaw := 0.0, collide := true) -> Node3D:
@@ -621,7 +667,9 @@ func _build_props_stations_caches() -> void:
 	_place_prop("canvas-ridge-tent-f0df0d", n + Vector3(-9.5, 0, 7.5), 0.8)
 	_place_prop("lantern-post-f47665", n + Vector3(-3.0, 0, 9.0), 0.0)
 	var m: Vector3 = HUBS["mesoamerican_crossroads"]
-	_place_prop("market-stall-94937d", m + Vector3(10.5, 0, -5.5), -0.5)
+	stall_pos = m + Vector3(10.5, 0, -5.5)
+	stall_pos.y = height_at(stall_pos.x, stall_pos.z)
+	_place_prop("market-stall-94937d", stall_pos, -0.5)
 	_place_prop("lantern-post-f47665", m + Vector3(4.0, 0, 7.0), 0.0)
 	var a: Vector3 = HUBS["andean_roads"]
 	_place_prop("stone-cairn-a9bf48", a + Vector3(3.5, 0, 10.0), 0.4)
@@ -743,9 +791,308 @@ func _route_cost_text(from_id: String, to_id: String) -> String:
 	return "Route cost %.1f · %d m road · +%d m climb · weather ×%.2f — fictional-terrain estimate, not surveyed data." % [
 		c.cost, int(round(c.distance_m)), int(round(c.climb_m)), c.weather_factor]
 
+
+# ---------------- V2: bundles, viewpoints, NPCs ----------------
+# Side locations computed from the baked curve (design spec): slide offset
+# until gradient passes so sites are reachable, log via accounting print.
+func _side_site(t: float, offset: float) -> Vector3:
+	var best := Vector3.ZERO
+	var best_grad := 1e9
+	for step in range(0, 9):
+		var off := offset + signf(offset) * step * 1.5
+		var p := curve.sample_baked(t * curve.get_baked_length())
+		var ahead := curve.sample_baked(clampf(t + 0.01, 0, 1) * curve.get_baked_length())
+		var dir := ahead - p
+		dir.y = 0
+		dir = dir.normalized()
+		var pos := p + Vector3(-dir.z, 0, dir.x) * off
+		pos.y = height_at(pos.x, pos.z)
+		var g := gradient_at(pos.x, pos.z).length()
+		if g < best_grad:
+			best_grad = g
+			best = pos
+		if g <= 0.35:
+			return pos
+	return best
+
+func _marker_node(pos: Vector3, color: Color, label_text: String) -> Dictionary:
+	var node := Node3D.new()
+	node.position = pos
+	add_child(node)
+	var marker := MeshInstance3D.new()
+	var sph := SphereMesh.new()
+	sph.radius = 0.3
+	sph.height = 0.6
+	marker.mesh = sph
+	marker.position = Vector3(0, 1.9, 0)
+	var mm := StandardMaterial3D.new()
+	mm.albedo_color = color
+	mm.emission_enabled = true
+	mm.emission = color
+	mm.emission_energy_multiplier = 2.2
+	mm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	marker.material_override = mm
+	node.add_child(marker)
+	var beam := MeshInstance3D.new()
+	var cyl := CylinderMesh.new()
+	cyl.top_radius = 0.13
+	cyl.bottom_radius = 0.28
+	cyl.height = 7.0
+	beam.mesh = cyl
+	beam.position = Vector3(0, 3.5, 0)
+	var bm := StandardMaterial3D.new()
+	bm.albedo_color = Color(color.r, color.g, color.b, 0.26)
+	bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	beam.material_override = bm
+	node.add_child(beam)
+	var glow := OmniLight3D.new()
+	glow.position = Vector3(0, 1.6, 0)
+	glow.light_color = color
+	glow.light_energy = 0.85
+	glow.omni_range = 8.0
+	node.add_child(glow)
+	var label := Label3D.new()
+	label.text = label_text
+	label.font_size = 44
+	label.pixel_size = 0.006
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.modulate = Color(1, 0.94, 0.82)
+	label.outline_size = 8
+	label.position = Vector3(0, 2.9, 0)
+	node.add_child(label)
+	return {"node": node, "marker": marker, "label": label}
+
+func _side_trail(from_t: float, to_pos: Vector3) -> void:
+	# Stone posts from the road edge to the site: a readable side trail.
+	var start := curve.sample_baked(from_t * curve.get_baked_length())
+	var steps := 5
+	for i in range(1, steps):
+		var f := float(i) / steps
+		var p := start.lerp(to_pos, f)
+		_add_box(Vector3(p.x, height_at(p.x, p.z) + 0.4, p.z), Vector3(0.32, 0.8, 0.32),
+			Color(0.58, 0.55, 0.5), "res://assets/textures/stone.png")
+
+func _build_quest_sites() -> void:
+	var bundle_defs := [[&"bundle_river_bend", 0.30, -18.0],
+		[&"bundle_dry_gully", 0.58, 20.0], [&"bundle_high_shelf", 0.85, -16.0]]
+	for d in bundle_defs:
+		var pos := _side_site(d[1], d[2])
+		_side_trail(d[1], pos)
+		var mk := _marker_node(pos, Color(0.35, 0.85, 0.75), "Supply bundle")
+		var crate := _place_prop("wooden-crate-e46521", pos, rng.randf() * TAU, false)
+		var barrel := _place_prop("grain-sack-401d96", pos + Vector3(0.85, 0, 0.35), 0.4, false)
+		if d[0] == &"bundle_high_shelf":
+			_place_prop("stone-cairn-a9bf48", pos + Vector3(-1.6, 0, -0.6), 0.3, false)
+		bundles.append({"id": d[0], "pos": pos, "node": mk.node, "marker": mk.marker,
+			"props": [crate, barrel]})
+	var view_defs := [
+		[&"view_northern_river", 0.13, 24.0, "Northern River Overlook",
+			"From the east rise the northern river bends away under the trees, and the road home runs straight."],
+		[&"view_crossroads_basin", 0.50, -26.0, "Crossroads Basin View",
+			"From the west hill both road legs and the Crossroads market lie open below."],
+		[&"view_andean_climb", 0.78, 22.0, "Andean Terrace View",
+			"From the terrace the climb south is all switchback and stone; the northern leg fades behind."]]
+	for d in view_defs:
+		var pos := _side_site(d[1], d[2])
+		_side_trail(d[1], pos)
+		_place_prop("stone-cairn-a9bf48", pos + Vector3(1.2, 0, 0.4), 0.5, false)
+		_place_prop("lantern-post-f47665", pos + Vector3(-1.2, 0, -0.4), 0.0, false)
+		_place_prop("split-log-bench-289780", pos + Vector3(0, 0, 1.6), rng.randf() * TAU, false)
+		var mk := _marker_node(pos, Color(0.1, 0.65, 0.75), "Viewpoint")
+		viewpoints.append({"id": d[0], "pos": pos, "node": mk.node, "marker": mk.marker,
+			"label": mk.label, "name": d[3], "journal": d[4]})
+	# Quest target marker (gold star beam), moved per stage; parcel visual
+	# shown at the Andean guide until collected.
+	var qm := _marker_node(Vector3.ZERO, Color(1.0, 0.78, 0.2), "Quest")
+	quest_marker = qm.node
+	quest_marker.visible = false
+	parcel_node = _place_prop("grain-sack-401d96",
+		(HUBS["andean_roads"] as Vector3) + Vector3(1.6, 0, 9.5), 0.4, false)
+	parcel_node.visible = false
+
+const NPC_TINTS := {
+	"northern_living_place": Color(0.45, 0.62, 0.5),
+	"mesoamerican_crossroads": Color(0.85, 0.68, 0.42),
+	"andean_roads": Color(0.62, 0.52, 0.72),
+}
+const NPC_LINES := [
+	"Road's quiet today.",
+	"Mind the climb south — it steepens past the cairns.",
+	"Caches along the road keep a traveler fed. Gold markers, can't miss them.",
+	"The guide at the signpost knows the weather signs.",
+	"Bundles wait off the road for those who look. Side trails, stone posts.",
+]
+
+func _make_npc_figure(tint: Color, npc_scale: float, character := "") -> Node3D:
+	var root := Node3D.new()
+	root.scale = Vector3.ONE * npc_scale
+	if character != "" and ResourceLoader.exists(PROP_DIR + character + ".glb"):
+		var inst = load(PROP_DIR + character + ".glb").instantiate()
+		root.add_child(inst)
+		_play_anim(root, "Idle")
+		return root
+	if ResourceLoader.exists("res://assets/blender/traveler.glb"):
+		var inst = load("res://assets/blender/traveler.glb").instantiate()
+		root.add_child(inst)
+		# Tint cloak via material override w/ cloth texture (variants, not clones).
+		var mat := StandardMaterial3D.new()
+		if ResourceLoader.exists("res://assets/blender/traveler_cloth.png"):
+			mat.albedo_texture = load("res://assets/blender/traveler_cloth.png")
+		mat.albedo_color = tint
+		mat.roughness = 0.92
+		var stack: Array = [inst]
+		while not stack.is_empty():
+			var n: Node = stack.pop_back()
+			if n is MeshInstance3D:
+				(n as MeshInstance3D).material_override = mat
+			for c in n.get_children():
+				stack.append(c)
+	else:
+		var body := MeshInstance3D.new()
+		var cap := CapsuleMesh.new()
+		cap.radius = 0.34
+		cap.height = 1.55
+		body.mesh = cap
+		body.position.y = 0.95
+		body.material_override = _mat("", tint)
+		root.add_child(body)
+	return root
+
+func _play_anim(root: Node, anim_name: String) -> void:
+	var anim := root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if anim == null:
+		return
+	for candidate in [anim_name, anim_name.to_lower(), "tick"]:
+		if anim.has_animation(candidate):
+			if anim.current_animation != candidate:
+				anim.get_animation(candidate).loop_mode = Animation.LOOP_LINEAR
+				anim.play(candidate)
+			return
+
+func _build_animals() -> void:
+	# Ambient rigged animals (Polyfork CC BY): donkey at Crossroads, deer in
+	# northern forest, goat at Andean, fox at road edge. No collision.
+	var defs := [
+		["pack-donkey-c69029", (HUBS["mesoamerican_crossroads"] as Vector3) + Vector3(13.5, 0, 2.0), 1.0, "mesoamerican_crossroads", false],
+		["forest-deer-fe648d", Vector3(-34, 0, -112), 0.9, "northern_living_place", true],
+		["goat-base", (HUBS["andean_roads"] as Vector3) + Vector3(-11.0, 0, 7.0), 0.95, "andean_roads", false],
+		["red-fox-5c3bc0", Vector3(16, 0, -72), 0.8, "northern_living_place", true],
+	]
+	for d in defs:
+		var path: String = PROP_DIR + d[0] + ".glb"
+		if not ResourceLoader.exists(path):
+			continue
+		var fig := Node3D.new()
+		fig.scale = Vector3.ONE * float(d[2])
+		fig.add_child(load(path).instantiate())
+		var home: Vector3 = d[1]
+		home.y = height_at(home.x, home.z)
+		fig.position = home
+		add_child(fig)
+		_play_anim(fig, "Idle")
+		npcs.append({"node": fig, "hub": d[3], "home": home, "target": home,
+			"speed": 0.9, "pause": rng.randf_range(1.0, 4.0), "phase": rng.randf() * TAU,
+			"guide": false, "index": 100 + npcs.size(), "seed": 3000 + npcs.size() * 53,
+			"animal": true, "flee": d[4]})
+
+func _build_npcs() -> void:
+	# 2 villagers + 1 guide per hub. No collision bodies at all (layer/mask
+	# concern moot): NPCs can never block the player or the playthrough.
+	var idx := 0
+	for hub in HUBS:
+		var center: Vector3 = HUBS[hub]
+		for k in 2:
+			var fig := _make_npc_figure(NPC_TINTS[hub].lerp(Color.WHITE, 0.18 * k),
+				1.06 + 0.03 * k, "villager-40255c" if k == 0 else "older-woman-with-a-basket-base")
+			var home := center + Vector3(rng.randf_range(-9, 9), 0, rng.randf_range(2, 10))
+			home.y = height_at(home.x, home.z)
+			fig.position = home
+			add_child(fig)
+			npcs.append({"node": fig, "hub": hub, "home": home, "target": home,
+				"speed": 1.2, "pause": rng.randf_range(0.5, 3.0), "phase": rng.randf() * TAU,
+				"guide": false, "index": idx, "seed": 1000 + idx * 37})
+			idx += 1
+		# Guide figure beside the signpost station.
+		var st := _station_of(hub, "guide")
+		var gfig := _make_npc_figure(NPC_TINTS[hub].darkened(0.25), 1.08,
+			"merchant-6f606b" if hub == "mesoamerican_crossroads" else ("townswoman-5aa87f" if hub == "northern_living_place" else "villager-40255c"))
+		var gpos: Vector3 = st.pos + Vector3(1.1, 0, 0.6)
+		gpos.y = height_at(gpos.x, gpos.z)
+		gfig.position = gpos
+		add_child(gfig)
+		npcs.append({"node": gfig, "hub": hub, "home": gpos, "target": gpos,
+			"speed": 0.0, "pause": 0.0, "phase": 0.0, "guide": true,
+			"index": idx, "seed": 2000 + idx})
+		idx += 1
+	# Hub dressing: wells + fence runs (Polyfork v2).
+	_place_prop("village-well-f8e361", (HUBS["northern_living_place"] as Vector3) + Vector3(-10.5, 0, -1.0), 0.4)
+	_place_prop("village-well-f8e361", (HUBS["mesoamerican_crossroads"] as Vector3) + Vector3(-11.5, 0, 6.0), -0.3)
+	for i in 3:
+		_place_prop("split-rail-fence-run-87da39",
+			(HUBS["northern_living_place"] as Vector3) + Vector3(-12.0 + i * 2.05, 0, 11.0), 0.0)
+	_build_animals()
+
+func _station_of(hub: String, kind: String) -> Dictionary:
+	for st in stations:
+		if st.hub == hub and st.kind == kind:
+			return st
+	return {}
+
+func _update_npcs(delta: float) -> void:
+	if title_open:
+		pass # villagers wander behind the title (alive backdrop)
+	for npc in npcs:
+		var node: Node3D = npc.node
+		var to_player := player.global_position - node.position
+		to_player.y = 0
+		var dist := to_player.length()
+		if npc.get("flee", false) and dist < 8.0 and dist > 0.1:
+			var away := -to_player.normalized()
+			node.position += away * 3.2 * delta
+			node.position.y = height_at(node.position.x, node.position.z)
+			node.rotation.y = lerp_angle(node.rotation.y, atan2(away.x, away.z), delta * 5.0)
+			_play_anim(node, "Run")
+			continue
+		if npc.guide or dist < 4.0:
+			_play_anim(node, "Idle")
+			# Pause and face the player when near (guides always face player/road).
+			if dist < 14.0 and dist > 0.1:
+				var want := atan2(to_player.x, to_player.z)
+				node.rotation.y = lerp_angle(node.rotation.y, want, delta * 3.0)
+			node.position.y = height_at(node.position.x, node.position.z)
+			continue
+		if npc.pause > 0.0:
+			_play_anim(node, "Idle")
+			npc.pause -= delta
+			node.position.y = height_at(node.position.x, node.position.z)
+			continue
+		var to: Vector3 = npc.target - node.position
+		to.y = 0
+		if to.length() < 0.6:
+			var r := RandomNumberGenerator.new()
+			r.seed = npc.seed + int(Time.get_ticks_msec() / 1000)
+			var center: Vector3 = HUBS[npc.hub]
+			var cand := center + Vector3(r.randf_range(-11, 11), 0, r.randf_range(-4, 12))
+			var ok := true
+			for st in stations:
+				if Vector2(cand.x - st.pos.x, cand.z - st.pos.z).length() < 2.5:
+					ok = false
+			if ok:
+				npc.target = cand
+			npc.pause = r.randf_range(2.0, 5.0)
+			continue
+		var dir := to.normalized()
+		_play_anim(node, "Walk")
+		node.position += dir * npc.speed * delta
+		node.position.y = height_at(node.position.x, node.position.z) \
+			+ absf(sin(Time.get_ticks_msec() * 0.006 + npc.phase)) * 0.04
+		node.rotation.y = lerp_angle(node.rotation.y, atan2(dir.x, dir.z), delta * 3.0)
+
 # ---------------- HUD ----------------
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
+	hud_layer = layer
 	add_child(layer)
 	var panel := PanelContainer.new()
 	panel.anchor_left = 1.0; panel.anchor_right = 1.0
@@ -769,7 +1116,7 @@ func _build_hud() -> void:
 	title_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.62))
 	vb.add_child(title_label)
 	var sub := Label.new()
-	sub.text = "WASD move · Shift sprint · Space jump\nE interact · M map · drag orbit · wheel zoom\nFictionalized gateways, generalized landscapes."
+	sub.text = "WASD/stick move · Shift sprint · Space/A jump\nE/X interact · M/Y map · Esc pause · drag/right-stick orbit\nFictionalized gateways, generalized landscapes."
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.add_theme_color_override("font_color", Color(0.82, 0.8, 0.74))
 	vb.add_child(sub)
@@ -781,6 +1128,10 @@ func _build_hud() -> void:
 	cost_label.add_theme_font_size_override("font_size", 13)
 	cost_label.add_theme_color_override("font_color", Color(0.85, 0.82, 0.72))
 	vb.add_child(cost_label)
+	forecast_label = Label.new()
+	forecast_label.add_theme_font_size_override("font_size", 13)
+	forecast_label.add_theme_color_override("font_color", Color(0.75, 0.85, 0.95))
+	vb.add_child(forecast_label)
 	route_box = VBoxContainer.new()
 	route_box.add_theme_constant_override("separation", 7)
 	vb.add_child(route_box)
@@ -863,6 +1214,7 @@ func _build_hud() -> void:
 	prompt_label.add_theme_color_override("font_color", Color(1, 0.95, 0.82))
 	prompt_panel.add_child(prompt_label)
 	prompt_panel.visible = false
+	_build_overlays(layer)
 
 func _btn(parent: Control, text: String, fn: Callable) -> void:
 	var b := Button.new()
@@ -883,12 +1235,17 @@ func _on_event(event) -> void:
 		"travel_paused": msg = "Travel paused: conditions blocked the road."
 		"command_rejected": msg = "Cannot travel: %s" % str(event.payload.reason).replace("_", " ")
 		"npc_proposal": msg = "Guide: %s" % event.payload.display_copy
-		"rested": msg = "Rested. Fatigue now %d." % event.payload.fatigue
+		"rested":
+			msg = "Rested. Fatigue now %d." % event.payload.fatigue
+			if event.payload.get("sheltered", false):
+				msg = "Sheltered from the %s. Fatigue now %d." % [
+					str(GameState.current_state.weather), event.payload.fatigue]
 		"resupplied": msg = "Resupplied. Provisions now %d." % event.payload.provisions
 		"weather_changed": msg = "Weather turned %s (%s season)." % [event.payload.weather, event.payload.season]
 		"cache_collected": msg = "Cache recovered. Provisions now %d." % event.payload.provisions
 		"arrived_on_foot": msg = "Reached %s on foot." % ScenarioCatalog.region_label(event.payload.destination_id)
 		"exerted": msg = "The climb tells. Fatigue now %d." % event.payload.fatigue
+		"quest_progress", "viewpoint_reached": msg = str(event.payload.get("message", ""))
 	if msg != "": _add_journal(msg)
 
 func _on_state(state) -> void:
@@ -901,7 +1258,13 @@ func _on_state(state) -> void:
 		var route = GameState.simulation.routes[state.active_route_id]
 		txt += "\nTraveling to %s — %d/%d" % [ScenarioCatalog.region_label(route.destination_id),
 			state.progress_ticks, route.duration_ticks]
+	if objective.chapter2_stage == ObjectiveState.STAGE_PARCEL_DELIVER:
+		txt += "\nParcel: carried"
+	elif objective.chapter2_stage == ObjectiveState.STAGE_DELIVER_NORTHERN:
+		txt += "\nBundles: carried (3)"
 	status_label.text = txt
+	if forecast_label:
+		forecast_label.text = TerrainCost.forecast_text(state.tick, str(state.current_location_id))
 	for c in route_box.get_children(): c.queue_free()
 	if state.active_route_id == &"":
 		for route in ScenarioCatalog.get_routes():
@@ -932,6 +1295,8 @@ func _update_objective_hud() -> void:
 		objective_label.text = "Objective: " + objective.objective_text()
 		if not objective.completed:
 			objective_label.text += "  [%s]" % ObjectiveState.format_time(objective.elapsed_sec)
+		elif not objective.chapter2_done():
+			objective_label.text += "  [%s]" % ObjectiveState.format_time(objective.chapter2_elapsed_sec)
 
 func _save_game() -> void:
 	var ok := GameState.save_game()
@@ -954,15 +1319,40 @@ func _load_game() -> void:
 					c.node.visible = not taken
 					for prop in c.props:
 						if prop: prop.visible = not taken
+		_refresh_quest_visuals()
 		_teleport_player(_hub_spawn(str(GameState.current_state.current_location_id)))
 		_add_journal("Loaded.")
 		_update_objective_hud()
 	else:
 		_add_journal("No save found.")
 
+func _refresh_quest_visuals() -> void:
+	for b in bundles:
+		var taken: bool = objective.bundles.has(b.id)
+		b.node.visible = not taken
+		for prop in b.props:
+			if prop: prop.visible = not taken
+	for v in viewpoints:
+		var found: bool = objective.viewpoints.has(v.id)
+		v.label.text = "Viewpoint (found)" if found else "Viewpoint"
+	if parcel_node:
+		parcel_node.visible = objective.chapter2_stage == ObjectiveState.STAGE_PARCEL_PICKUP
+	_update_quest_marker()
+
+func _update_quest_marker() -> void:
+	if quest_marker == null:
+		return
+	var target := _quest_target_pos()
+	if target == Vector3.INF or not objective.completed:
+		quest_marker.visible = false
+		return
+	quest_marker.visible = true
+	quest_marker.position = target + Vector3(0, 0.4, 0)
+
 func _reset_prototype() -> void:
 	GameState.reset_scenario()
 	objective = ObjectiveState.new()
+	_close_dialogue()
 	stamina = 100.0
 	fatigue_acc = 0.0
 	climb_acc = 0.0
@@ -973,6 +1363,7 @@ func _reset_prototype() -> void:
 		c.node.visible = true
 		for prop in c.props:
 			if prop: prop.visible = true
+	_refresh_quest_visuals()
 	_teleport_player(_hub_spawn("northern_living_place"))
 	cam_yaw = PI
 	_add_journal("New journey. Collect the 3 caches and head south.")
@@ -986,16 +1377,332 @@ func _teleport_player(pos: Vector3) -> void:
 	prev_player_y = pos.y
 	cam_target = pos + Vector3(0, 2.2, 0)
 
+
+# ---------------- V2 overlays: title / pause / settings / dialogue ----------------
+func _overlay_panel(layer: CanvasLayer, w: float, h: float) -> PanelContainer:
+	var panel := PanelContainer.new()
+	panel.set_anchors_preset(Control.PRESET_CENTER)
+	panel.offset_left = -w * 0.5
+	panel.offset_right = w * 0.5
+	panel.offset_top = -h * 0.5
+	panel.offset_bottom = h * 0.5
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.07, 0.06, 0.05, 0.92)
+	style.set_corner_radius_all(16)
+	style.content_margin_left = 26
+	style.content_margin_right = 26
+	style.content_margin_top = 22
+	style.content_margin_bottom = 22
+	panel.add_theme_stylebox_override("panel", style)
+	panel.visible = false
+	layer.add_child(panel)
+	return panel
+
+func _overlay_vbox(panel: PanelContainer) -> VBoxContainer:
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 10)
+	panel.add_child(vb)
+	return vb
+
+func _overlay_label(vb: VBoxContainer, text: String, size := 16,
+		color := Color(0.92, 0.9, 0.84)) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", color)
+	vb.add_child(l)
+	return l
+
+func _overlay_btn(vb: VBoxContainer, text: String, fn: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(320, 42)
+	b.add_theme_font_size_override("font_size", 17)
+	b.pressed.connect(func():
+		if sfx: sfx.play("confirm", -22.0)
+		fn.call())
+	vb.add_child(b)
+	return b
+
+func _build_overlays(layer: CanvasLayer) -> void:
+	# Title
+	title_panel = _overlay_panel(layer, 560, 520)
+	var tvb := _overlay_vbox(title_panel)
+	_overlay_label(tvb, "THE LIVING ROADS", 40, Color(1.0, 0.88, 0.62))
+	_overlay_label(tvb, "A return road in three gateways", 18, Color(0.85, 0.82, 0.74))
+	_overlay_label(tvb, "Walk the road south with the caches, then carry the return road home: parcel, bundles, and the guide's last word.", 15)
+	_overlay_btn(tvb, "Continue", func(): _title_continue())
+	_overlay_btn(tvb, "New Journey", func():
+		_reset_prototype()
+		_dismiss_title())
+	_overlay_label(tvb, "WASD / left stick — move · Shift / LT — sprint\nSpace / A — jump · E / X — interact · M / Y — map\nDrag / right stick — orbit · wheel / LB RB — zoom · Esc / Start — pause", 14, Color(0.8, 0.78, 0.7))
+	# Pause + settings
+	pause_panel = _overlay_panel(layer, 520, 640)
+	var pvb := _overlay_vbox(pause_panel)
+	_overlay_label(pvb, "PAUSED", 30, Color(1.0, 0.88, 0.62))
+	_overlay_btn(pvb, "Resume", func(): _set_pause(false))
+	settings_box = VBoxContainer.new()
+	settings_box.add_theme_constant_override("separation", 6)
+	pvb.add_child(settings_box)
+	_build_settings_rows()
+	_overlay_btn(pvb, "Save", func(): _save_game())
+	_overlay_btn(pvb, "Load", func():
+		_load_game()
+		_set_pause(false))
+	_overlay_btn(pvb, "Reset Journey", func():
+		_reset_prototype()
+		_set_pause(false))
+	_overlay_btn(pvb, "Quit", func(): get_tree().quit())
+	# Dialogue
+	dialogue_panel = _overlay_panel(layer, 620, 380)
+	dialogue_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
+	dialogue_panel.offset_left = -310
+	dialogue_panel.offset_right = 310
+	dialogue_panel.offset_top = -420
+	dialogue_panel.offset_bottom = -40
+	var dvb := _overlay_vbox(dialogue_panel)
+	dialogue_title = _overlay_label(dvb, "Road Guide", 22, Color(1.0, 0.88, 0.62))
+	dialogue_body = _overlay_label(dvb, "", 16)
+	dialogue_choices = VBoxContainer.new()
+	dialogue_choices.add_theme_constant_override("separation", 6)
+	dvb.add_child(dialogue_choices)
+	_overlay_label(dvb, "↑/↓ choose · E/Enter/A confirm · Esc/B leave", 12, Color(0.7, 0.68, 0.62))
+
+func _build_settings_rows() -> void:
+	for c in settings_box.get_children():
+		c.queue_free()
+	_slider_row("Master volume", "master_db", -24.0, 0.0, 1.0)
+	_slider_row("Camera sensitivity", "cam_sensitivity", 0.4, 2.0, 0.1)
+	_check_row("Invert camera Y", "invert_y")
+	_check_row("Shadows", "shadows")
+	_check_row("Minimap on", "minimap_default")
+	_check_row("Weather effects (speed/stamina)", "weather_effects")
+	_check_row("Storm gusts", "gusts")
+
+func _slider_row(label_text: String, key: String, lo: float, hi: float, step: float) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	settings_box.add_child(row)
+	var l := Label.new()
+	l.text = label_text
+	l.custom_minimum_size = Vector2(230, 0)
+	row.add_child(l)
+	var sl := HSlider.new()
+	sl.min_value = lo
+	sl.max_value = hi
+	sl.step = step
+	sl.value = float(settings.getv(key))
+	sl.custom_minimum_size = Vector2(200, 24)
+	sl.value_changed.connect(func(v):
+		settings.setv(key, v)
+		_apply_settings()
+		settings.save_settings())
+	row.add_child(sl)
+
+func _check_row(label_text: String, key: String) -> void:
+	var cb := CheckBox.new()
+	cb.text = label_text
+	cb.button_pressed = bool(settings.getv(key))
+	cb.toggled.connect(func(on):
+		settings.setv(key, on)
+		_apply_settings()
+		settings.save_settings())
+	settings_box.add_child(cb)
+
+func _apply_settings() -> void:
+	AudioServer.set_bus_volume_db(0, float(settings.getv("master_db")))
+	if sun:
+		sun.shadow_enabled = bool(settings.getv("shadows"))
+	if minimap:
+		minimap.visible = bool(settings.getv("minimap_default"))
+
+func _maybe_show_title() -> void:
+	var args := OS.get_cmdline_user_args()
+	if DisplayServer.get_name() == "headless" or "--skip-title" in args:
+		title_dismissed = true
+		return
+	for a in args:
+		if a.begins_with("--shot=") or a.begins_with("--place="):
+			title_dismissed = true
+			return
+	_show_title(false)
+
+func _show_title(force: bool) -> void:
+	if title_dismissed and not force:
+		return
+	title_open = true
+	if title_panel:
+		title_panel.visible = true
+
+func _dismiss_title() -> void:
+	title_open = false
+	title_dismissed = true
+	if title_panel:
+		title_panel.visible = false
+
+func _title_continue() -> void:
+	if FileAccess.file_exists("user://living_roads_save.json"):
+		_load_game()
+	_dismiss_title()
+
+func _set_pause(on: bool) -> void:
+	pause_open = on
+	if pause_panel:
+		pause_panel.visible = on
+		if on:
+			_build_settings_rows()
+
+func _open_dialogue(hub: String) -> void:
+	dialogue_hub = hub
+	objective.record_guide_talk()
+	var line := "The road remembers every footstep. What do you need?"
+	dialogue.start("Road Guide — " + ScenarioCatalog.region_label(hub), line, [
+		{"id": "route", "text": "Route advice"},
+		{"id": "forecast", "text": "Weather forecast"},
+		{"id": "hint", "text": "Quest hint"},
+		{"id": "leave", "text": "Leave"},
+	])
+	_refresh_dialogue()
+	dialogue_panel.visible = true
+	if sfx: sfx.play("blip", -24.0)
+
+func _close_dialogue() -> void:
+	dialogue.close()
+	if dialogue_panel:
+		dialogue_panel.visible = false
+	if sfx: sfx.play("blip", -24.0)
+
+func _refresh_dialogue() -> void:
+	dialogue_title.text = dialogue.speaker
+	dialogue_body.text = dialogue.line
+	for c in dialogue_choices.get_children():
+		c.queue_free()
+	for i in dialogue.choices.size():
+		var ch: Dictionary = dialogue.choices[i]
+		var b := Button.new()
+		b.text = ("▶ " if i == dialogue.selected else "   ") + str(ch.text)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size = Vector2(520, 38)
+		b.add_theme_font_size_override("font_size", 16)
+		var idx: int = i
+		b.pressed.connect(func(): _choose_dialogue(idx))
+		dialogue_choices.add_child(b)
+
+func _choose_dialogue(idx := -1) -> void:
+	var id := dialogue.choose_index(idx) if idx >= 0 else dialogue.choose()
+	if id == "":
+		return
+	if sfx: sfx.play("confirm", -22.0)
+	var st = GameState.current_state
+	match id:
+		"route":
+			var lines: Array = []
+			for other in HUBS:
+				if other != dialogue_hub:
+					var c := _route_cost(dialogue_hub, other)
+					if not c.is_empty():
+						lines.append("To %s: cost %.1f, %d m road, +%d m climb (weather ×%.2f)." % [
+							ScenarioCatalog.region_label(other), c.cost,
+							int(round(c.distance_m)), int(round(c.climb_m)), c.weather_factor])
+			dialogue.line = "\n".join(lines) + "\nFictional-terrain estimate, not surveyed data."
+		"forecast":
+			var f := TerrainCost.forecast(st.tick, dialogue_hub, 16)
+			var txt := "Now: %s (%s season)." % [str(st.weather), str(st.season)]
+			if f.is_empty():
+				txt += " Holding steady a while."
+			else:
+				txt += " Next change: %s in about %d ticks." % [f.weather, f.in_ticks]
+			if dialogue_hub != "andean_roads":
+				txt += " Snow only settles on the high road."
+			txt += " Rest sheltered at a campfire in bad weather to recover more."
+			dialogue.line = txt
+		"hint":
+			dialogue.line = objective.objective_text() + " " + _quest_compass_hint()
+		"leave":
+			_close_dialogue()
+			return
+	_refresh_dialogue()
+
+func _quest_compass_hint() -> String:
+	var target := _quest_target_pos()
+	if target == Vector3.INF:
+		return ""
+	var d := target - player.global_position
+	d.y = 0
+	var dist := d.length()
+	if dist < 6.0:
+		return "You are nearly there."
+	var dirs := ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"]
+	var ang := atan2(d.x, -d.z) # 0 = north (-Z), clockwise
+	var idx: int = wrapi(int(round(ang / (PI / 4.0))), 0, 8)
+	return "Head %s, about %d m." % [dirs[idx], int(round(dist))]
+
+func _quest_target_pos() -> Vector3:
+	match objective.chapter2_stage:
+		ObjectiveState.STAGE_PARCEL_PICKUP:
+			return _station_of("andean_roads", "guide").pos
+		ObjectiveState.STAGE_PARCEL_DELIVER:
+			return stall_pos
+		ObjectiveState.STAGE_DELIVER_NORTHERN:
+			return _station_of("northern_living_place", "resupply").pos
+		ObjectiveState.STAGE_FINAL_GUIDE:
+			return _station_of("mesoamerican_crossroads", "guide").pos
+	return Vector3.INF
+
 # ---------------- Loop / camera / player ----------------
 func _process(delta: float) -> void:
+	if pause_open:
+		return
 	day_t = fmod(day_t + delta * 0.004, 1.0)
 	_apply_day()
 	var state = GameState.current_state
+	if title_open:
+		cam_yaw += delta * 0.05 # slow orbit behind title
+		_update_npcs(delta)
+		_update_camera(delta)
+		return
 	if not objective.completed:
 		objective.elapsed_sec += delta
+	elif not objective.chapter2_done():
+		objective.chapter2_elapsed_sec += delta
+	# Free-roam conditions tick every 40 s (weather/forecast actually move).
+	if state.active_route_id == &"" and not dialogue.open:
+		weather_timer += delta
+		if weather_timer >= 40.0:
+			weather_timer = 0.0
+			GameState.advance_conditions()
+			state = GameState.current_state
+	_update_npcs(delta)
+	_update_quest_marker()
+	# Right-stick orbit + LB/RB zoom (gamepad).
+	var look := Vector2(Input.get_joy_axis(0, JOY_AXIS_RIGHT_X),
+		Input.get_joy_axis(0, JOY_AXIS_RIGHT_Y))
+	if look.length() > 0.2:
+		var sens := float(settings.getv("cam_sensitivity"))
+		cam_yaw -= look.x * 2.2 * sens * delta
+		var py: float = look.y * (1.0 if bool(settings.getv("invert_y")) else -1.0)
+		cam_pitch = clampf(cam_pitch + py * 1.6 * sens * delta, 0.14, 1.15)
+	if Input.is_joy_button_pressed(0, JOY_BUTTON_LEFT_SHOULDER):
+		cam_dist = clampf(cam_dist - 18.0 * delta, 7.0, 60.0)
+	if Input.is_joy_button_pressed(0, JOY_BUTTON_RIGHT_SHOULDER):
+		cam_dist = clampf(cam_dist + 18.0 * delta, 7.0, 60.0)
+	# Birds in green biomes, daytime, clear weather.
+	bird_timer -= delta
+	if bird_timer <= 0.0:
+		bird_timer = rng.randf_range(7.0, 16.0)
+		if sfx and str(state.weather) == "clear" and player.global_position.z < 60.0 \
+				and day_t > 0.15 and day_t < 0.8:
+			sfx.play("bird", -26.0, rng.randf_range(0.9, 1.15))
+	# Ambience by biome/weather.
+	ambience_timer -= delta
+	if ambience_timer <= 0.0:
+		ambience_timer = 3.0
+		_apply_weather(state)
 	if state.active_route_id != &"":
 		if not was_fast_traveling:
 			was_fast_traveling = true
+			objective.record_fast_travel()
 			player_shape.disabled = true
 			_add_journal("Fast-traveling the road. Free-roam resumes on arrival.")
 		sim_timer += delta
@@ -1022,24 +1729,21 @@ func _process(delta: float) -> void:
 		player_shape.disabled = false
 		_teleport_player(_hub_spawn(str(state.current_location_id)))
 		_reach_hub(str(state.current_location_id))
-	# Camera follows the player in both modes.
-	var focus := player.global_position + Vector3(0, 2.2, 0)
-	cam_target = cam_target.lerp(focus, clampf(delta * 4.0, 0, 1))
-	var off := Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * cam_dist
-	camera.position = cam_target + off
-	# Keep the camera out of the terrain.
-	var cam_floor := height_at(camera.position.x, camera.position.z) + 1.2
-	if camera.position.y < cam_floor:
-		camera.position.y = cam_floor
-	camera.look_at(cam_target, Vector3.UP)
+	_update_camera(delta)
 	for p in [rain, snow, dust]:
 		p.position = player.global_position + Vector3(0, 26, 0)
 	# Cache marker bob/pulse.
 	for c in caches:
 		if c.node.visible:
 			c.marker.position.y = 1.9 + sin(Time.get_ticks_msec() * 0.003 + c.pos.x) * 0.18
-	if state.active_route_id == &"":
+	for b in bundles:
+		if b.node.visible:
+			b.marker.position.y = 1.9 + sin(Time.get_ticks_msec() * 0.003 + b.pos.z) * 0.18
+	if quest_marker and quest_marker.visible:
+		quest_marker.position.y += sin(Time.get_ticks_msec() * 0.004) * 0.002
+	if state.active_route_id == &"" and not dialogue.open:
 		_check_caches_and_prompt()
+		_check_quest_sites()
 		_check_hub_arrival(delta)
 	if stamina_bar:
 		stamina_bar.value = stamina
@@ -1048,6 +1752,16 @@ func _process(delta: float) -> void:
 	if minimap and minimap.visible and minimap_timer >= 0.1:
 		minimap_timer = 0.0
 		_refresh_minimap()
+
+func _update_camera(delta: float) -> void:
+	var focus := player.global_position + Vector3(0, 2.2, 0)
+	cam_target = cam_target.lerp(focus, clampf(delta * 4.0, 0, 1))
+	var off := Vector3(sin(cam_yaw) * cos(cam_pitch), sin(cam_pitch), cos(cam_yaw) * cos(cam_pitch)) * cam_dist
+	camera.position = cam_target + off
+	var cam_floor := height_at(camera.position.x, camera.position.z) + 1.2
+	if camera.position.y < cam_floor:
+		camera.position.y = cam_floor
+	camera.look_at(cam_target, Vector3.UP)
 
 func _refresh_minimap() -> void:
 	var hub_defs := [["northern_living_place", "Northern", Color(0.0, 0.45, 0.70)],
@@ -1064,13 +1778,36 @@ func _refresh_minimap() -> void:
 		cs.append({"pos": Vector2(c.pos.x, c.pos.z),
 			"taken": objective.collected.has(c.id)})
 	minimap.caches = cs
+	var mks: Array = []
+	if objective.chapter2_stage == ObjectiveState.STAGE_GATHER:
+		for b in bundles:
+			mks.append({"pos": Vector2(b.pos.x, b.pos.z), "shape": "square",
+				"color": Color(0.35, 0.85, 0.75), "taken": objective.bundles.has(b.id)})
+	for v in viewpoints:
+		var found: bool = objective.viewpoints.has(v.id)
+		mks.append({"pos": Vector2(v.pos.x, v.pos.z),
+			"shape": "check" if found else "triangle",
+			"color": Color(0.1, 0.65, 0.75), "taken": false})
+	var qt := _quest_target_pos()
+	if qt != Vector3.INF and objective.completed:
+		mks.append({"pos": Vector2(qt.x, qt.z), "shape": "star",
+			"color": Color(1.0, 0.78, 0.2), "taken": false})
+	minimap.markers = mks
 	minimap.player_pos = Vector2(player.global_position.x, player.global_position.z)
 	minimap.player_dir = Vector2(heading.x, heading.z)
 
 func _physics_process(delta: float) -> void:
-	if player == null or GameState.current_state.active_route_id != &"":
+	if player == null or GameState.current_state.active_route_id != &"" \
+			or title_open or pause_open or dialogue.open:
 		return
 	var input_dir := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	# Gamepad left stick (analog magnitude scales speed).
+	var stick := Vector2(Input.get_joy_axis(0, JOY_AXIS_LEFT_X),
+		Input.get_joy_axis(0, JOY_AXIS_LEFT_Y))
+	var analog := 1.0
+	if stick.length() > 0.2:
+		input_dir = stick
+		analog = clampf(stick.length(), 0.35, 1.0)
 	var cam_fwd := -camera.global_transform.basis.z
 	cam_fwd.y = 0
 	cam_fwd = cam_fwd.normalized()
@@ -1088,8 +1825,13 @@ func _physics_process(delta: float) -> void:
 		sprint_latched_off = true
 	elif stamina >= 15.0:
 		sprint_latched_off = false
-	var sprinting := moving and Input.is_action_pressed("sprint") and not sprint_latched_off and stamina > 0.0
-	var drain := TerrainCost.stamina_drain(grade, sprinting) if moving else 0.0
+	var weather := str(GameState.current_state.weather)
+	var effects_on := bool(settings.getv("weather_effects"))
+	var sprinting := moving and (Input.is_action_pressed("sprint")
+		or Input.get_joy_axis(0, JOY_AXIS_TRIGGER_LEFT) > 0.3) \
+		and not sprint_latched_off and stamina > 0.0
+	var drain := TerrainCost.stamina_drain(grade, sprinting) \
+		* TerrainCost.weather_stamina_factor(weather, effects_on) if moving else 0.0
 	if drain > 0.0:
 		stamina = maxf(0.0, stamina - drain * delta)
 		stamina_regen_delay = 0.8
@@ -1108,7 +1850,8 @@ func _physics_process(delta: float) -> void:
 				wish = lateral.normalized()
 				speed = TerrainCost.BASE_WALK_SPEED * 0.45
 		else:
-			speed = TerrainCost.move_speed(grad, Vector2(wish.x, wish.z), sprinting)
+			speed = TerrainCost.move_speed(grad, Vector2(wish.x, wish.z), sprinting) \
+				* TerrainCost.weather_speed_factor(weather, effects_on) * analog
 	var target_h := wish * speed
 	var accel := 30.0 if player.is_on_floor() else 8.0
 	player.velocity.x = move_toward(player.velocity.x, target_h.x, accel * delta)
@@ -1127,7 +1870,30 @@ func _physics_process(delta: float) -> void:
 		player.velocity.y = 7.5
 		jump_buffer = 0.0
 		coyote = 0.0
+	# Storm gusts push at a sprint / airborne; grounded walking shrugs off.
+	if weather == "storm" and bool(settings.getv("gusts")) and effects_on \
+			and (sprinting or not player.is_on_floor()):
+		var tick: int = GameState.current_state.tick
+		var gdir := Vector2(sin(float(tick)), cos(float(tick))).normalized()
+		var gust := TerrainCost.gust_strength(weather) \
+			* (0.6 + 0.4 * sin(Time.get_ticks_msec() * 0.0016))
+		player.velocity.x += gdir.x * gust * delta * 4.0
+		player.velocity.z += gdir.y * gust * delta * 4.0
+		if not gust_hint_shown:
+			gust_hint_shown = true
+			_add_journal("Storm gusts push at a sprint. Walk, or shelter.")
+	var prev_pos := player.global_position
 	player.move_and_slide()
+	var walked := Vector2(player.global_position.x - prev_pos.x,
+		player.global_position.z - prev_pos.z).length()
+	if player.is_on_floor() and walked > 0.0:
+		objective.add_distance(walked)
+		step_acc += walked
+		var stride := 3.1 if sprinting else 2.3
+		if step_acc >= stride and hvel_len(player) > 1.0:
+			step_acc = 0.0
+			if sfx:
+				sfx.footstep(_surface_at(player.global_position, weather))
 	# World bounds: soft wall at the terrain edge.
 	var pp := player.global_position
 	var clamped := Vector3(clampf(pp.x, -220.0, 220.0), pp.y, clampf(pp.z, -220.0, 220.0))
@@ -1160,6 +1926,24 @@ func _physics_process(delta: float) -> void:
 		exertion_points += 1
 		GameState.apply_exertion(1)
 
+func hvel_len(body: CharacterBody3D) -> float:
+	return Vector2(body.velocity.x, body.velocity.z).length()
+
+func _surface_at(pos: Vector3, weather: String) -> String:
+	if weather == "snow":
+		return "snow"
+	if weather in ["rain", "storm"]:
+		return "wet"
+	if _dist_to_road(pos.x, pos.z) < 4.0:
+		return "dirt"
+	for id in HUBS:
+		var hp: Vector3 = HUBS[id]
+		if Vector2(pos.x - hp.x, pos.z - hp.z).length() < 14.0:
+			return "stone"
+	if pos.z >= 85.0:
+		return "stone"
+	return "grass"
+
 func _nearest_cache(max_dist: float) -> Dictionary:
 	var best: Dictionary = {}
 	var best_d := max_dist
@@ -1182,21 +1966,105 @@ func _nearest_station(max_dist: float) -> Dictionary:
 			best = st
 	return best
 
+func _interact_key() -> String:
+	return "[X]" if last_input_joypad else "[E]"
+
+func _quest_prompt() -> String:
+	# Context quest actions take prompt priority at their stations.
+	var stage: String = objective.chapter2_stage
+	var pp := player.global_position
+	if stage == ObjectiveState.STAGE_PARCEL_PICKUP \
+			and pp.distance_to(_station_of("andean_roads", "guide").pos) < 5.5:
+		return _interact_key() + " Collect the parcel"
+	if stage == ObjectiveState.STAGE_PARCEL_DELIVER and pp.distance_to(stall_pos) < 5.5:
+		return _interact_key() + " Deliver the parcel to the market stall"
+	if stage == ObjectiveState.STAGE_DELIVER_NORTHERN \
+			and pp.distance_to(_station_of("northern_living_place", "resupply").pos) < 5.5:
+		return _interact_key() + " Deliver the supply bundles"
+	if stage == ObjectiveState.STAGE_FINAL_GUIDE \
+			and pp.distance_to(_station_of("mesoamerican_crossroads", "guide").pos) < 5.5:
+		return _interact_key() + " Report to the guide"
+	return ""
+
+func _nearest_bundle(max_dist: float) -> Dictionary:
+	var best: Dictionary = {}
+	var best_d := max_dist
+	if objective.chapter2_stage != ObjectiveState.STAGE_GATHER:
+		return best
+	for b in bundles:
+		if objective.bundles.has(b.id):
+			continue
+		var d := player.global_position.distance_to(b.pos)
+		if d < best_d:
+			best_d = d
+			best = b
+	return best
+
+func _nearest_npc(max_dist: float) -> Dictionary:
+	var best: Dictionary = {}
+	var best_d := max_dist
+	for npc in npcs:
+		if npc.guide or npc.get("animal", false):
+			continue
+		var d := player.global_position.distance_to(npc.node.position)
+		if d < best_d:
+			best_d = d
+			best = npc
+	return best
+
+func _check_quest_sites() -> void:
+	# Bundle walk-over pickup.
+	var b := _nearest_bundle(2.8)
+	if not b.is_empty():
+		_collect_bundle(b)
+	# Viewpoints: stand near -> journal + checkmark (optional, any chapter).
+	for v in viewpoints:
+		if objective.viewpoints.has(v.id):
+			continue
+		if player.global_position.distance_to(v.pos) < 4.5:
+			if objective.visit_viewpoint(v.id):
+				v.label.text = "Viewpoint (found)"
+				GameState.record_quest_event(&"viewpoint_reached",
+					"Viewpoint — %s (%d/3). %s" % [v.name, objective.viewpoint_count(), v.journal])
+				if sfx: sfx.play("chime_view", -14.0)
+				_update_objective_hud()
+
+func _collect_bundle(b: Dictionary) -> void:
+	if not objective.collect_bundle(b.id):
+		return
+	b.node.visible = false
+	for prop in b.props:
+		if prop: prop.visible = false
+	GameState.record_quest_event(&"quest_progress",
+		"Supply bundle gathered (%d/3)." % objective.bundle_count())
+	if sfx: sfx.play("chime_pickup", -14.0)
+	_update_objective_hud()
+	_update_quest_marker()
+
 func _check_caches_and_prompt() -> void:
 	var near_cache := _nearest_cache(4.5)
 	if not near_cache.is_empty() and player.global_position.distance_to(near_cache.pos) < 2.6:
 		_collect_cache(near_cache)
 		near_cache = {}
-	var text := ""
-	if not near_cache.is_empty():
-		text = "[E] Collect provision cache (+2 provisions)"
-	else:
+	var text := _quest_prompt()
+	if text == "" and not near_cache.is_empty():
+		text = _interact_key() + " Collect provision cache (+2 provisions)"
+	if text == "":
+		var nb := _nearest_bundle(4.5)
+		if not nb.is_empty():
+			text = _interact_key() + " Gather supply bundle"
+	if text == "":
 		var st := _nearest_station(5.0)
 		if not st.is_empty():
 			match st.kind:
-				"rest": text = "[E] Rest at the campfire (fatigue -6)"
-				"resupply": text = "[E] Resupply from the crates (+8 provisions)"
-				"guide": text = "[E] Ask the guide"
+				"rest":
+					var bonus := TerrainCost.shelter_rest_bonus(str(GameState.current_state.weather))
+					text = _interact_key() + (" Rest sheltered at the campfire (fatigue -9)"
+						if bonus > 0 else " Rest at the campfire (fatigue -6)")
+				"resupply": text = _interact_key() + " Resupply from the crates (+8 provisions)"
+				"guide": text = _interact_key() + " Talk to the guide"
+	if text == "" and not _nearest_npc(3.5).is_empty():
+		text = _interact_key() + " Talk"
 	prompt_panel.visible = text != ""
 	prompt_label.text = text
 
@@ -1207,27 +2075,96 @@ func _collect_cache(c: Dictionary) -> void:
 	for prop in c.props:
 		if prop: prop.visible = false
 	GameState.collect_provisions(2)
+	if sfx: sfx.play("chime_pickup", -14.0)
 	_add_journal("Cache recovered (%d/3)." % objective.cache_count())
 	if objective.caches_done():
 		_add_journal("All caches gathered. " + objective.objective_text())
 	_update_objective_hud()
 
 func _do_interact() -> void:
-	if GameState.current_state.active_route_id != &"":
+	if GameState.current_state.active_route_id != &"" or title_open or pause_open:
+		return
+	if dialogue.open:
+		_choose_dialogue()
+		return
+	# Quest actions first (E required even after fast-travel arrival).
+	var stage: String = objective.chapter2_stage
+	var pp := player.global_position
+	if stage == ObjectiveState.STAGE_PARCEL_PICKUP \
+			and pp.distance_to(_station_of("andean_roads", "guide").pos) < 5.5:
+		if objective.pickup_parcel():
+			parcel_node.visible = false
+			GameState.record_quest_event(&"quest_progress",
+				"Parcel received. It is lighter than it looks. " + objective.objective_text())
+			if sfx: sfx.play("chime_quest", -14.0)
+			_refresh_quest_visuals()
+			_update_objective_hud()
+		return
+	if stage == ObjectiveState.STAGE_PARCEL_DELIVER and pp.distance_to(stall_pos) < 5.5:
+		if objective.deliver_parcel():
+			GameState.collect_provisions(4)
+			GameState.record_quest_event(&"quest_progress",
+				"Parcel delivered to the market stall (+4 provisions). " + objective.objective_text())
+			if sfx: sfx.play("chime_quest", -14.0)
+			_refresh_quest_visuals()
+			_update_objective_hud()
+		return
+	if stage == ObjectiveState.STAGE_DELIVER_NORTHERN \
+			and pp.distance_to(_station_of("northern_living_place", "resupply").pos) < 5.5:
+		if objective.deliver_bundles():
+			GameState.collect_provisions(6)
+			GameState.record_quest_event(&"quest_progress",
+				"Bundles delivered at the Northern Living Place (+6 provisions). " + objective.objective_text())
+			if sfx: sfx.play("chime_quest", -14.0)
+			_refresh_quest_visuals()
+			_update_objective_hud()
+		return
+	if stage == ObjectiveState.STAGE_FINAL_GUIDE \
+			and pp.distance_to(_station_of("mesoamerican_crossroads", "guide").pos) < 5.5:
+		if objective.finish_chapter2():
+			GameState.record_quest_event(&"quest_progress",
+				"\"The road remembers,\" the guide says. The Return Road is complete in %s. %s" % [
+					ObjectiveState.format_time(objective.chapter2_completion_sec),
+					objective.stats_summary()])
+			if sfx: sfx.play("chime_complete", -12.0)
+			_refresh_quest_visuals()
+			_update_objective_hud()
 		return
 	var c := _nearest_cache(4.5)
 	if not c.is_empty():
 		_collect_cache(c)
 		return
-	var st := _nearest_station(5.0)
-	if st.is_empty():
+	var b := _nearest_bundle(4.5)
+	if not b.is_empty():
+		_collect_bundle(b)
 		return
-	match st.kind:
-		"rest":
-			GameState.rest()
-			stamina = 100.0
-		"resupply": GameState.resupply()
-		"guide": GameState.request_npc_proposal()
+	var st := _nearest_station(5.0)
+	if not st.is_empty():
+		match st.kind:
+			"rest":
+				var bonus := TerrainCost.shelter_rest_bonus(str(GameState.current_state.weather))
+				objective.record_rest()
+				GameState.rest(bonus)
+				stamina = 100.0
+				if sfx: sfx.play("blip", -20.0)
+			"resupply":
+				objective.record_resupply()
+				GameState.resupply()
+				if sfx: sfx.play("blip", -20.0)
+			"guide":
+				_open_dialogue(st.hub)
+		return
+	var npc := _nearest_npc(3.5)
+	if not npc.is_empty():
+		objective.record_guide_talk()
+		var weather := str(GameState.current_state.weather)
+		var line: String = NPC_LINES[(GameState.current_state.tick + npc.index) % NPC_LINES.size()]
+		if weather == "storm":
+			line = "Best wait under a roof, traveler."
+		elif weather == "rain":
+			line = "Rain on the road. The campfire's sheltered, at least."
+		_add_journal("Villager: \"" + line + "\"")
+		if sfx: sfx.play("blip", -24.0)
 
 func _check_hub_arrival(delta: float) -> void:
 	var nearest := ""
@@ -1260,7 +2197,9 @@ func _reach_hub(hub_id: String) -> void:
 		_add_journal("Objective: " + objective.objective_text())
 	if objective.completed and not was_completed:
 		_add_journal("Journey complete — Northern → Crossroads → Andean in %s. Caches 3/3." % ObjectiveState.format_time(objective.completion_sec))
-		_add_journal("Free-roam, fast-travel back, or Reset to run it again.")
+		_add_journal("Chapter 2 — The Return Road: " + objective.objective_text())
+		if sfx: sfx.play("chime_complete", -12.0)
+		_refresh_quest_visuals()
 	_update_objective_hud()
 
 func _traveler_t(state) -> float:
@@ -1272,12 +2211,45 @@ func _traveler_t(state) -> float:
 	var b: float = anchors.get(str(route.destination_id), 0.0)
 	return lerpf(a, b, clampf(float(state.progress_ticks) / float(route.duration_ticks), 0.0, 1.0))
 
+func _input(event: InputEvent) -> void:
+	if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		last_input_joypad = true
+	elif event is InputEventKey or event is InputEventMouseButton:
+		last_input_joypad = false
+
 func _unhandled_input(event: InputEvent) -> void:
+	# Esc stack: dialogue > pause > title. Esc never quits directly.
+	if event.is_action_pressed("pause_game"):
+		if dialogue.open:
+			_close_dialogue()
+		elif title_open:
+			pass
+		else:
+			_set_pause(not pause_open)
+		return
+	if title_open:
+		if event.is_action_pressed("interact") or event.is_action_pressed("jump"):
+			_title_continue()
+		return
+	if pause_open:
+		return
+	if dialogue.open:
+		if event.is_action_pressed("move_forward") or event.is_action_pressed("ui_up"):
+			dialogue.move(-1)
+			_refresh_dialogue()
+		elif event.is_action_pressed("move_back") or event.is_action_pressed("ui_down"):
+			dialogue.move(1)
+			_refresh_dialogue()
+		elif event.is_action_pressed("interact") or event.is_action_pressed("jump"):
+			_choose_dialogue()
+		return
 	if event.is_action_pressed("interact"):
 		_do_interact()
 	elif event.is_action_pressed("toggle_minimap"):
 		if minimap:
 			minimap.visible = not minimap.visible
+			settings.setv("minimap_default", minimap.visible)
+			settings.save_settings()
 	elif event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_LEFT:
 			dragging = event.pressed
@@ -1286,8 +2258,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
 			cam_dist = clampf(cam_dist * 1.14, 7.0, 60.0)
 	elif event is InputEventMouseMotion and dragging:
-		cam_yaw -= event.relative.x * 0.005
-		cam_pitch = clampf(cam_pitch + event.relative.y * 0.004, 0.14, 1.15)
+		var sens := float(settings.getv("cam_sensitivity"))
+		cam_yaw -= event.relative.x * 0.005 * sens
+		var py: float = event.relative.y * (-1.0 if bool(settings.getv("invert_y")) else 1.0)
+		cam_pitch = clampf(cam_pitch + py * 0.004 * sens, 0.14, 1.15)
 
 func _apply_place(place: String) -> void:
 	# Screenshot / QA placements (also handy for debugging).
@@ -1327,13 +2301,66 @@ func _apply_place(place: String) -> void:
 			_reach_hub("andean_roads")
 			cam_yaw = 0.0
 			cam_dist = 18.0
+		"dialogue":
+			_teleport_player(_hub_spawn("mesoamerican_crossroads"))
+			GameState.current_state.current_location_id = &"mesoamerican_crossroads"
+			cam_yaw = PI
+			cam_dist = 14.0
+			_open_dialogue("mesoamerican_crossroads")
+			_choose_dialogue(1) # forecast line visible
+		"delivery":
+			for c in caches:
+				objective.collect(c.id)
+			objective.reach_hub(&"mesoamerican_crossroads")
+			objective.reach_hub(&"andean_roads")
+			objective.pickup_parcel()
+			_refresh_quest_visuals()
+			_teleport_player(stall_pos + Vector3(2.0, 0.2, 4.0))
+			GameState.current_state.current_location_id = &"mesoamerican_crossroads"
+			cam_yaw = PI
+			cam_dist = 15.0
+		"bundle":
+			for c in caches:
+				objective.collect(c.id)
+			objective.reach_hub(&"mesoamerican_crossroads")
+			objective.reach_hub(&"andean_roads")
+			objective.pickup_parcel()
+			objective.deliver_parcel()
+			_refresh_quest_visuals()
+			var b: Dictionary = bundles[1]
+			_teleport_player(b.pos + Vector3(3.0, 0.2, -5.0))
+			cam_yaw = PI
+			cam_dist = 15.0
+		"viewpoint":
+			var v: Dictionary = viewpoints[2]
+			_teleport_player(v.pos + Vector3(0, 0.2, -2.0))
+			cam_yaw = 0.0 # look south up the climb
+			cam_dist = 16.0
+			cam_pitch = 0.34
+		"storm":
+			_teleport_player(_hub_spawn("northern_living_place"))
+			GameState.current_state.weather = &"storm"
+			_apply_weather(GameState.current_state)
+			cam_yaw = PI
+			cam_dist = 16.0
+		"pause":
+			_teleport_player(_hub_spawn("northern_living_place"))
+			cam_yaw = PI
+			_set_pause(true)
+		"npcs":
+			_teleport_player(_hub_spawn("mesoamerican_crossroads") + Vector3(0, 0, 3.0))
+			GameState.current_state.current_location_id = &"mesoamerican_crossroads"
+			cam_yaw = PI
+			cam_dist = 15.0
 	_update_objective_hud()
 	_on_state(GameState.current_state)
 
 func _take_shot(name: String) -> void:
 	await get_tree().create_timer(2.2).timeout
 	cam_target = player.global_position + Vector3(0, 2.2, 0)
-	_check_caches_and_prompt()
+	if not title_open and not pause_open and not dialogue.open:
+		_check_caches_and_prompt()
+		_check_quest_sites()
 	_refresh_minimap()
 	await get_tree().process_frame
 	await get_tree().process_frame

@@ -18,7 +18,15 @@ func run_tests():
 		"test_slope_speed_and_block",
 		"test_route_cost_weather",
 		"test_objective_loop",
-		"test_exert_collect_arrive"
+		"test_exert_collect_arrive",
+		"test_quest_state_machine",
+		"test_quest_save_migration",
+		"test_weather_forecast",
+		"test_weather_factors",
+		"test_pass_time_and_shelter",
+		"test_dialogue_state",
+		"test_stats_counters",
+		"test_settings_defaults"
 	]
 	
 	var passed = 0
@@ -154,3 +162,134 @@ func test_exert_collect_arrive():
 	var s4 = sim.arrive_at(s3, &"B") # no-op, same hub
 	return s1.fatigue == 5 and state.fatigue == 3 and s2.provisions == 13 \
 		and s3.current_location_id == &"B" and s4.events.size() == s3.events.size()
+
+const DialogueState = preload("res://scripts/core/dialogue_state.gd")
+const Settings = preload("res://scripts/presentation/settings.gd")
+
+func test_quest_state_machine():
+	var o = ObjectiveState.new()
+	if o.pickup_parcel(): return false # ch1 not done
+	for id in ObjectiveState.CACHE_IDS: o.collect(id)
+	o.reach_hub(&"mesoamerican_crossroads")
+	o.reach_hub(&"andean_roads")
+	if o.chapter2_stage != ObjectiveState.STAGE_PARCEL_PICKUP: return false
+	if o.deliver_parcel(): return false # out of order rejected
+	if not o.pickup_parcel(): return false
+	if not o.deliver_parcel(): return false
+	# bundles any order, only during gather
+	if not o.collect_bundle(&"bundle_high_shelf"): return false
+	if o.collect_bundle(&"bundle_high_shelf"): return false
+	o.collect_bundle(&"bundle_river_bend")
+	if o.chapter2_stage != ObjectiveState.STAGE_GATHER: return false
+	o.collect_bundle(&"bundle_dry_gully")
+	if o.chapter2_stage != ObjectiveState.STAGE_DELIVER_NORTHERN: return false
+	if o.finish_chapter2(): return false
+	if not o.deliver_bundles(): return false
+	o.chapter2_elapsed_sec = 900.0
+	if not o.finish_chapter2(): return false
+	if o.finish_chapter2(): return false # fires once
+	return o.chapter2_done() and o.deliveries == 2 and o.chapter2_completion_sec == 900.0
+
+func test_quest_save_migration():
+	# v1 sidecar: no version/chapter2 fields, ch1 completed.
+	var v1 = {"collected": ["cache_north_road", "cache_crossroads", "cache_high_road"],
+		"visited": ["mesoamerican_crossroads", "andean_roads"], "completed": true,
+		"elapsed_sec": 754.0, "completion_sec": 754.0}
+	var o = ObjectiveState.from_dict(v1)
+	if o.chapter2_stage != ObjectiveState.STAGE_PARCEL_PICKUP: return false
+	if o.completion_sec != 754.0 or o.cache_count() != 3: return false
+	# v1 mid-ch1 stays ch1.
+	var v1b = ObjectiveState.from_dict({"collected": ["cache_north_road"], "completed": false})
+	if v1b.chapter2_stage != ObjectiveState.STAGE_NOT_STARTED: return false
+	# v2 roundtrip + unknown ids filtered.
+	o.pickup_parcel(); o.deliver_parcel(); o.collect_bundle(&"bundle_river_bend")
+	o.visit_viewpoint(&"view_northern_river"); o.add_distance(1234.0); o.record_rest()
+	var back = ObjectiveState.from_dict(o.to_dict())
+	var dirty = ObjectiveState.from_dict({"completed": true, "bundles": ["bogus"],
+		"viewpoints": ["nope"], "chapter2_stage": "gather_bundles"})
+	return back.chapter2_stage == ObjectiveState.STAGE_GATHER and back.bundle_count() == 1 \
+		and back.viewpoint_count() == 1 and back.distance_walked_m == 1234.0 \
+		and back.rests == 1 and dirty.bundle_count() == 0 and dirty.viewpoint_count() == 0
+
+func test_weather_forecast():
+	return TerrainCost.weather_at_tick(5, "northern_living_place") == "rain" \
+		and TerrainCost.weather_at_tick(6, "x") == "rain" \
+		and TerrainCost.weather_at_tick(7, "x") == "clear" \
+		and TerrainCost.weather_at_tick(11, "x") == "storm" \
+		and TerrainCost.weather_at_tick(14, "andean_roads") == "snow" \
+		and TerrainCost.weather_at_tick(14, "northern_living_place") == "clear" \
+		and TerrainCost.weather_at_tick(21, "x") == "rain" \
+		and TerrainCost.weather_at_tick(27, "x") == "storm" \
+		and TerrainCost.forecast(4, "northern_living_place").weather == "rain" \
+		and TerrainCost.forecast(4, "northern_living_place").in_ticks == 1 \
+		and TerrainCost.forecast(13, "andean_roads").weather == "snow" \
+		and TerrainCost.forecast(13, "northern_living_place").weather != "snow"
+
+func test_weather_factors():
+	var walk_rain = 7.0 * TerrainCost.weather_speed_factor("rain")
+	var walk_storm = 7.0 * TerrainCost.weather_speed_factor("storm")
+	var walk_snow = 7.0 * TerrainCost.weather_speed_factor("snow")
+	var compose = TerrainCost.move_speed(Vector2(0, 0.2), Vector2(0, 1), false) \
+		* TerrainCost.weather_speed_factor("rain")
+	return absf(walk_rain - 6.51) < 0.01 and absf(walk_storm - 6.02) < 0.01 \
+		and absf(walk_snow - 6.23) < 0.01 and absf(compose - 3.87) < 0.02 \
+		and absf(TerrainCost.stamina_drain(0.0, true) \
+			* TerrainCost.weather_stamina_factor("storm") - 12.15) < 0.01 \
+		and TerrainCost.weather_speed_factor("storm", false) == 1.0 \
+		and TerrainCost.gust_strength("storm") > 0.0 \
+		and TerrainCost.gust_strength("rain") == 0.0 \
+		and TerrainCost.shelter_rest_bonus("storm") == 3 \
+		and TerrainCost.shelter_rest_bonus("clear") == 0
+
+func test_pass_time_and_shelter():
+	var sim = TravelSimulation.new(_get_mock_routes())
+	var state = TravelState.new()
+	state.current_location_id = &"northern_living_place"
+	state.tick = 4; state.fatigue = 15
+	var s1 = sim.advance_conditions(state)
+	if s1.tick != 5 or s1.weather != &"rain": return false
+	if s1.events.is_empty() or s1.events[-1].kind != Identifiers.EVENT_WEATHER_CHANGED:
+		return false
+	var sheltered = sim.rest(s1, TerrainCost.shelter_rest_bonus("rain"))
+	var plain = sim.rest(s1, 0)
+	return sheltered.fatigue == 6 and plain.fatigue == 9
+
+func test_dialogue_state():
+	var d = DialogueState.new()
+	d.start("Guide", "Hello", [{"id": "route", "text": "Route"},
+		{"id": "forecast", "text": "Forecast"}, {"id": "leave", "text": "Leave"}])
+	if d.choose() != "route": return false
+	d.move(1)
+	if d.choose() != "forecast": return false
+	d.move(1); d.move(1) # wraps to route
+	if d.current_id() != "route": return false
+	d.move(-1)
+	if d.current_id() != "leave": return false
+	if d.choose_index(9) != "": return false
+	d.close()
+	return not d.open and d.choose() == ""
+
+func test_stats_counters():
+	var o = ObjectiveState.new()
+	o.add_distance(500.0); o.add_distance(-5.0); o.add_distance(250.0)
+	o.record_rest(); o.record_rest(); o.record_resupply()
+	o.record_fast_travel(); o.record_guide_talk()
+	o.visit_viewpoint(&"view_crossroads_basin")
+	if o.visit_viewpoint(&"view_crossroads_basin"): return false
+	var summary := o.stats_summary()
+	return o.distance_walked_m == 750.0 and o.rests == 2 and o.resupplies == 1 \
+		and o.fast_travels == 1 and o.guide_talks == 1 and o.viewpoint_count() == 1 \
+		and summary.contains("0.75 km") and summary.contains("viewpoints 1/3")
+
+func test_settings_defaults():
+	var st = Settings.new()
+	var vals = st.load_settings("user://nonexistent_settings_test.cfg")
+	if float(vals.master_db) != -3.0 or not bool(vals.shadows): return false
+	st.setv("master_db", -9.0)
+	st.setv("weather_effects", false)
+	if not st.save_settings("user://settings_test.cfg"): return false
+	var back = Settings.new()
+	back.load_settings("user://settings_test.cfg")
+	return float(back.getv("master_db")) == -9.0 \
+		and not bool(back.getv("weather_effects")) \
+		and bool(back.getv("minimap_default"))
