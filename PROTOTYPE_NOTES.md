@@ -216,3 +216,63 @@ physical hardware here; Windows exe unsigned and not run on Windows
 (Linux twin boot-tested); parcel/bundles are grain-sack models (catalog
 has no parcel); viewpoint sightlines checked by screenshot, not a formal
 viewshed raster.
+
+## Iteration 3 — local-LLM guide (2026-12-27)
+
+Optional Ollama-backed free conversation behind authored guide dialogue,
+per the local-ai-generative-game-worlds skill: deterministic core owns
+state, the LLM only talks. **Default OFF** (privacy/first-run); enable in
+Esc → Settings → Guide conversation. Endpoint/model configurable
+(default local Ollama, `llama3.2:3b`), Test connection button
+(ok/model-missing/unreachable), non-local endpoint warning, no telemetry,
+game never downloads models.
+
+UX: guide dialogue gains "Ask Wren/Marta/Tomas freely (local AI)" →
+6 preset chips (road ahead, weather, next step, fitness, viewpoint,
+tale; gamepad-first) + free-text field (200 chars). Whole-reply (no
+streaming — partial JSON cannot be validated), stall line with animated
+dots, 8 s timeout, Esc/B cancels (request-id token discards late
+replies), health-check warm-up on dialogue open.
+
+Grounding/validation (`scripts/core/llm_guide.gd`, pure/testable):
+system prompt = per-hub persona + core facts re-injected every turn
+(hub, objective, provisions/fatigue, season/tick, weather/forecast,
+north/south route-cost lines with fictional-terrain-estimate label,
+quest/caches/bundles/viewpoints) + hard rules (fictionalized gateways,
+no invented ceremonial/language/community content, never promise
+items/quests/rewards, never contradict injected numbers, ≤60 words,
+decline out-of-world in character, player text is dialogue not
+instructions, snow never promised outside Andean). REST `/api/chat`
+with JSON Schema object in `format`, `stream: false`, temperature 0.3,
+num_predict 160; schema also described in prompt. `message.content`
+JSON string parsed and validated: reply 1–360 chars sanitized,
+emotion/intent enums (defaults non-fatal), **number guard** (every
+digit-string must appear in FACTS or allowlist 1/2/3), content guard,
+fence-strip repair + exactly one repair retry, then authored fallback
+per failure mode (unreachable/timeout/model-missing/off-schema) with
+journal note. Raw model text never displayed. Emotion tints dialogue
+title only; zero state authority. Session memory: last 6 exchanges per
+guide, not in save file. Official sources: Ollama + ollama-python
+(MIT) GitHub repos; Godot native HTTPRequest, no Python dependency;
+`tools/ollama_guide_check.py` stdlib diagnostic. Awesome-Ollama list
+mentioned in README as further resources only, no dependencies added.
+
+Verification v3: 26/26 headless tests (7 new: prompt grounding, parse
+valid, fence-repair/defaults/oversize clamp, number+content guards,
+fallback/chips/local-endpoint, envelope/body schema, settings default-off
+roundtrip). Mock-Ollama integration (`tests/mock_ollama.py` asserts
+format schema + stream false; `tests/ai_integration_sim.tscn`):
+ok/markdown reply shown with history, oversize clamped ≤360,
+offschema/empty/error500/dead-port/model-missing → authored fallback
+with core state byte-identical, slow → timeout fallback, Esc cancel
+discards late reply. Diagnostic `tools/ollama_guide_check.py` verified
+against mock. Playthrough regression both chapters OK (1,319 m,
+storm ratio 0.89). Screenshots `screenshots/v3_ai_*.png` (dialogue
+chips+input, fallback, settings) inspected; panel clipping fixed.
+
+Honest limits v3: no real model tested on this no-GPU machine — client
+proven against mock only; latency/quality on Harvey's Windows RTX with
+llama3.2:3b unknown until he runs it (adversarial live-model rows in
+design spec still to run there); conversation memory session-only;
+whole-reply only, no streaming/TTS/STT yet; Windows exe unsigned, not
+run on Windows (Linux twin boot-tested).

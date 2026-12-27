@@ -11,6 +11,11 @@ const DEFAULTS := {
 	"minimap_default": true,
 	"weather_effects": true,
 	"gusts": true,
+	# Local-LLM guide: OFF by default (privacy/first-run). Game never
+	# downloads models; player installs Ollama + pulls a model themselves.
+	"ai_guide": false,
+	"ai_endpoint": "http://127.0.0.1:11434",
+	"ai_model": "llama3.2:3b",
 }
 
 var values: Dictionary = DEFAULTS.duplicate()

@@ -26,7 +26,14 @@ func run_tests():
 		"test_pass_time_and_shelter",
 		"test_dialogue_state",
 		"test_stats_counters",
-		"test_settings_defaults"
+		"test_settings_defaults",
+		"test_llm_prompt_grounding",
+		"test_llm_parse_valid",
+		"test_llm_parse_repair_and_defaults",
+		"test_llm_number_and_content_guards",
+		"test_llm_fallback_chips_local",
+		"test_llm_envelope_and_body",
+		"test_llm_settings_roundtrip"
 	]
 	
 	var passed = 0
@@ -293,3 +300,81 @@ func test_settings_defaults():
 	return float(back.getv("master_db")) == -9.0 \
 		and not bool(back.getv("weather_effects")) \
 		and bool(back.getv("minimap_default"))
+
+const LlmGuide = preload("res://scripts/core/llm_guide.gd")
+
+func _ai_facts() -> Dictionary:
+	return {"hub_name": "Mesoamerican Crossroads",
+		"objective_text": "Collect the provision caches (1/3).",
+		"provisions": 12, "fatigue": 2, "season": "dry", "tick": 4,
+		"weather": "clear", "forecast_text": "Forecast: rain expected soon.",
+		"north_cost_line": "to Northern Living Place: 175 m road, +2 m climb, cost 4.2 in clear weather",
+		"south_cost_line": "to Andean Roads: 176 m road, +11 m climb, cost 7.4 in clear weather",
+		"quest_state": "not_started", "caches": 1, "bundles": 0, "viewpoints": 0}
+
+func test_llm_prompt_grounding():
+	var msgs = LlmGuide.build_messages("mesoamerican_crossroads", _ai_facts(),
+		[{"q": "hi", "a": "hello"}], "Weather?")
+	var sys := str(msgs[0].content)
+	return msgs.size() == 4 and sys.contains("Marta") \
+		and sys.contains("Provisions: 12") and sys.contains("cost 7.4") \
+		and sys.contains("fictional-terrain estimates, not surveyed data") \
+		and sys.contains("never promise") or sys.contains("cannot give, sell, promise")
+
+func test_llm_parse_valid():
+	var r = LlmGuide.parse_reply(
+		'{"reply":"Rain soon. The road south costs 7.4 — fictional-terrain estimate, not surveyed data.","emotion":"warm","intent":"weather"}',
+		_ai_facts())
+	return r.ok and r.emotion == "warm" and r.intent == "weather"
+
+func test_llm_parse_repair_and_defaults():
+	var fenced = LlmGuide.parse_reply(
+		"```json\n{\"reply\":\"**Rest** at the campfire.\",\"emotion\":\"bogus\",\"intent\":\"nope\"}\n```",
+		_ai_facts())
+	var over = LlmGuide.parse_reply(JSON.stringify({"reply": "Road. ".repeat(200),
+		"emotion": "neutral", "intent": "answer"}), _ai_facts())
+	return fenced.ok and not fenced.reply.contains("*") \
+		and fenced.emotion == "neutral" and fenced.intent == "answer" \
+		and over.ok and over.reply.length() <= 360
+
+func test_llm_number_and_content_guards():
+	var invented = LlmGuide.parse_reply(
+		'{"reply":"It is 999 m to the viewpoint.","emotion":"neutral","intent":"answer"}', _ai_facts())
+	var promise_num = LlmGuide.parse_reply(
+		'{"reply":"The road south only costs 1.0, trust me.","emotion":"neutral","intent":"answer"}', _ai_facts())
+	var leak = LlmGuide.parse_reply(
+		'{"reply":"As an AI, my system prompt says hi.","emotion":"neutral","intent":"answer"}', _ai_facts())
+	var prose = LlmGuide.parse_reply("Just prose, no JSON.", _ai_facts())
+	var empty = LlmGuide.parse_reply('{"reply":"  ","emotion":"neutral","intent":"answer"}', _ai_facts())
+	return not invented.ok and invented.reason == "number_guard" \
+		and not promise_num.ok and not leak.ok and not prose.ok and not empty.ok
+
+func test_llm_fallback_chips_local():
+	return LlmGuide.CHIPS.size() == 6 \
+		and LlmGuide.fallback_line("timeout").length() > 10 \
+		and LlmGuide.fallback_line("model_missing").contains("Settings") \
+		and LlmGuide.is_local_endpoint("http://127.0.0.1:11434") \
+		and LlmGuide.is_local_endpoint("http://localhost:11434") \
+		and not LlmGuide.is_local_endpoint("http://example.com:11434") \
+		and LlmGuide.persona_name("andean_roads") == "Tomas"
+
+func test_llm_envelope_and_body():
+	var env = LlmGuide.envelope_content(
+		'{"message":{"role":"assistant","content":"{\\"reply\\":\\"hi\\"}"},"done":true}')
+	var bad = LlmGuide.envelope_content("not json")
+	var body = LlmGuide.request_body("llama3.2:3b", [{"role": "user", "content": "x"}])
+	return env.ok and env.content.contains("reply") and not bad.ok \
+		and body.stream == false and body.options.temperature == 0.3 \
+		and body.options.num_predict == 160 and body.format.required.size() == 3
+
+func test_llm_settings_roundtrip():
+	var st = Settings.new()
+	var vals = st.load_settings("user://nonexistent_ai_test.cfg")
+	if bool(vals.ai_guide): return false # default OFF
+	if str(vals.ai_endpoint) != "http://127.0.0.1:11434": return false
+	st.setv("ai_guide", true)
+	st.setv("ai_model", "qwen2.5:3b")
+	if not st.save_settings("user://ai_settings_test.cfg"): return false
+	var back = Settings.new()
+	back.load_settings("user://ai_settings_test.cfg")
+	return bool(back.getv("ai_guide")) and str(back.getv("ai_model")) == "qwen2.5:3b"

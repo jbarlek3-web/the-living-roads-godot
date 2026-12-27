@@ -13,6 +13,7 @@ const Minimap = preload("res://scripts/presentation/minimap.gd")
 const DialogueState = preload("res://scripts/core/dialogue_state.gd")
 const ProcAudio = preload("res://scripts/presentation/proc_audio.gd")
 const Settings = preload("res://scripts/presentation/settings.gd")
+const LlmGuide = preload("res://scripts/core/llm_guide.gd")
 const PROP_DIR := "res://assets/polyfork/"
 const HUB_FILES := {
 	"northern_living_place": "res://assets/blender/hub_northern.glb",
@@ -102,6 +103,22 @@ var last_input_joypad := false
 var title_dismissed := false
 var hud_layer: CanvasLayer
 var forecast_label: Label
+# --- v3 local-LLM guide (optional, default off; LLM only talks) ---
+var ai_http: HTTPRequest
+var ai_test_http: HTTPRequest
+var ai_health_http: HTTPRequest
+var ai_pending := false
+var ai_request_id := 0
+var ai_repair_tried := false
+var ai_question := ""
+var ai_facts: Dictionary = {}
+var ai_history: Dictionary = {} # hub -> [{q, a}] session-only, last 6
+var ai_mode := "main" # main | ask | thinking
+var ai_input: LineEdit
+var ai_input_row: HBoxContainer
+var ai_status_label: Label
+var ai_fallback_variant := 0
+var ai_thinking_since := 0.0
 
 func _ready() -> void:
 	rng.seed = 12345
@@ -1438,7 +1455,7 @@ func _build_overlays(layer: CanvasLayer) -> void:
 		_dismiss_title())
 	_overlay_label(tvb, "WASD / left stick — move · Shift / LT — sprint\nSpace / A — jump · E / X — interact · M / Y — map\nDrag / right stick — orbit · wheel / LB RB — zoom · Esc / Start — pause", 14, Color(0.8, 0.78, 0.7))
 	# Pause + settings
-	pause_panel = _overlay_panel(layer, 520, 640)
+	pause_panel = _overlay_panel(layer, 560, 856)
 	var pvb := _overlay_vbox(pause_panel)
 	_overlay_label(pvb, "PAUSED", 30, Color(1.0, 0.88, 0.62))
 	_overlay_btn(pvb, "Resume", func(): _set_pause(false))
@@ -1455,11 +1472,11 @@ func _build_overlays(layer: CanvasLayer) -> void:
 		_set_pause(false))
 	_overlay_btn(pvb, "Quit", func(): get_tree().quit())
 	# Dialogue
-	dialogue_panel = _overlay_panel(layer, 620, 380)
+	dialogue_panel = _overlay_panel(layer, 620, 540)
 	dialogue_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
 	dialogue_panel.offset_left = -310
 	dialogue_panel.offset_right = 310
-	dialogue_panel.offset_top = -420
+	dialogue_panel.offset_top = -580
 	dialogue_panel.offset_bottom = -40
 	var dvb := _overlay_vbox(dialogue_panel)
 	dialogue_title = _overlay_label(dvb, "Road Guide", 22, Color(1.0, 0.88, 0.62))
@@ -1467,7 +1484,34 @@ func _build_overlays(layer: CanvasLayer) -> void:
 	dialogue_choices = VBoxContainer.new()
 	dialogue_choices.add_theme_constant_override("separation", 6)
 	dvb.add_child(dialogue_choices)
+	ai_input_row = HBoxContainer.new()
+	ai_input_row.add_theme_constant_override("separation", 8)
+	ai_input = LineEdit.new()
+	ai_input.placeholder_text = "Ask the guide freely… (local AI)"
+	ai_input.max_length = LlmGuide.MAX_QUESTION_CHARS
+	ai_input.custom_minimum_size = Vector2(430, 40)
+	ai_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ai_input.text_submitted.connect(func(t): _ask_ai(t))
+	ai_input_row.add_child(ai_input)
+	var ask_btn := Button.new()
+	ask_btn.text = "Ask"
+	ask_btn.custom_minimum_size = Vector2(90, 40)
+	ask_btn.pressed.connect(func(): _ask_ai(ai_input.text))
+	ai_input_row.add_child(ask_btn)
+	ai_input_row.visible = false
+	dvb.add_child(ai_input_row)
 	_overlay_label(dvb, "↑/↓ choose · E/Enter/A confirm · Esc/B leave", 12, Color(0.7, 0.68, 0.62))
+	ai_http = HTTPRequest.new()
+	ai_http.timeout = 8.0
+	add_child(ai_http)
+	ai_http.request_completed.connect(_on_ai_completed)
+	ai_test_http = HTTPRequest.new()
+	ai_test_http.timeout = 5.0
+	add_child(ai_test_http)
+	ai_test_http.request_completed.connect(_on_ai_test_completed)
+	ai_health_http = HTTPRequest.new()
+	ai_health_http.timeout = 3.0
+	add_child(ai_health_http)
 
 func _build_settings_rows() -> void:
 	for c in settings_box.get_children():
@@ -1479,6 +1523,7 @@ func _build_settings_rows() -> void:
 	_check_row("Minimap on", "minimap_default")
 	_check_row("Weather effects (speed/stamina)", "weather_effects")
 	_check_row("Storm gusts", "gusts")
+	_ai_settings_rows()
 
 func _slider_row(label_text: String, key: String, lo: float, hi: float, step: float) -> void:
 	var row := HBoxContainer.new()
@@ -1509,6 +1554,91 @@ func _check_row(label_text: String, key: String) -> void:
 		_apply_settings()
 		settings.save_settings())
 	settings_box.add_child(cb)
+
+
+func _ai_settings_rows() -> void:
+	var head := Label.new()
+	head.text = "Guide conversation (local AI)"
+	head.add_theme_font_size_override("font_size", 18)
+	head.add_theme_color_override("font_color", Color(1.0, 0.88, 0.62))
+	settings_box.add_child(head)
+	_check_row("Ask guides freely via Ollama (off = authored only)", "ai_guide")
+	_text_row("Ollama address", "ai_endpoint")
+	_text_row("Model", "ai_model")
+	if not LlmGuide.is_local_endpoint(str(settings.getv("ai_endpoint"))):
+		var warn := Label.new()
+		warn.text = "Warning: non-local address — your questions will be sent there."
+		warn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		warn.add_theme_color_override("font_color", Color(1.0, 0.62, 0.5))
+		settings_box.add_child(warn)
+	var note := Label.new()
+	note.text = "When on, questions go only to the address above (your computer by default). Guides can only talk — they cannot change provisions, quests, or progress. Install Ollama and pull the model yourself; the game never downloads models."
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_font_size_override("font_size", 13)
+	note.add_theme_color_override("font_color", Color(0.78, 0.76, 0.7))
+	settings_box.add_child(note)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var test_btn := Button.new()
+	test_btn.text = "Test connection"
+	test_btn.custom_minimum_size = Vector2(180, 36)
+	test_btn.pressed.connect(_test_ai_connection)
+	row.add_child(test_btn)
+	ai_status_label = Label.new()
+	ai_status_label.text = ""
+	ai_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	row.add_child(ai_status_label)
+	settings_box.add_child(row)
+
+func _text_row(label_text: String, key: String) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	settings_box.add_child(row)
+	var l := Label.new()
+	l.text = label_text
+	l.custom_minimum_size = Vector2(150, 0)
+	row.add_child(l)
+	var le := LineEdit.new()
+	le.text = str(settings.getv(key))
+	le.custom_minimum_size = Vector2(300, 34)
+	le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	le.text_submitted.connect(func(t):
+		settings.setv(key, t.strip_edges())
+		settings.save_settings()
+		_build_settings_rows())
+	le.focus_exited.connect(func():
+		if le.text.strip_edges() != str(settings.getv(key)):
+			settings.setv(key, le.text.strip_edges())
+			settings.save_settings()
+			_build_settings_rows())
+	row.add_child(le)
+
+func _ai_endpoint() -> String:
+	return str(settings.getv("ai_endpoint")).strip_edges().trim_suffix("/")
+
+func _test_ai_connection() -> void:
+	if ai_status_label:
+		ai_status_label.text = "Testing…"
+	var err := ai_test_http.request(_ai_endpoint() + "/api/tags")
+	if err != OK and ai_status_label:
+		ai_status_label.text = "Unreachable (bad address?)."
+
+func _on_ai_test_completed(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
+	if not ai_status_label:
+		return
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		ai_status_label.text = "Unreachable — is Ollama running?"
+		return
+	var json := JSON.new()
+	var parsed = json.data if json.parse(body.get_string_from_utf8()) == OK else null
+	var model := str(settings.getv("ai_model"))
+	var found := false
+	if typeof(parsed) == TYPE_DICTIONARY:
+		for m in parsed.get("models", []):
+			if typeof(m) == TYPE_DICTIONARY and str(m.get("name", "")).begins_with(model):
+				found = true
+	ai_status_label.text = "OK — model ready." if found else \
+		"Reachable, but model '%s' not pulled yet." % model
 
 func _apply_settings() -> void:
 	AudioServer.set_bus_volume_db(0, float(settings.getv("master_db")))
@@ -1553,21 +1683,37 @@ func _set_pause(on: bool) -> void:
 		if on:
 			_build_settings_rows()
 
-func _open_dialogue(hub: String) -> void:
-	dialogue_hub = hub
-	objective.record_guide_talk()
-	var line := "The road remembers every footstep. What do you need?"
-	dialogue.start("Road Guide — " + ScenarioCatalog.region_label(hub), line, [
+func _dialogue_choices_main() -> Array:
+	var choices: Array = [
 		{"id": "route", "text": "Route advice"},
 		{"id": "forecast", "text": "Weather forecast"},
 		{"id": "hint", "text": "Quest hint"},
-		{"id": "leave", "text": "Leave"},
-	])
+	]
+	if bool(settings.getv("ai_guide")):
+		choices.append({"id": "ask_ai", "text": "Ask %s freely (local AI)" % LlmGuide.persona_name(dialogue_hub)})
+	choices.append({"id": "leave", "text": "Leave"})
+	return choices
+
+func _open_dialogue(hub: String) -> void:
+	dialogue_hub = hub
+	ai_mode = "main"
+	objective.record_guide_talk()
+	var line := "The road remembers every footstep. What do you need?"
+	dialogue.start("%s, guide — %s" % [LlmGuide.persona_name(hub),
+		ScenarioCatalog.region_label(hub)], line, _dialogue_choices_main())
+	if ai_input_row:
+		ai_input_row.visible = false
 	_refresh_dialogue()
 	dialogue_panel.visible = true
 	if sfx: sfx.play("blip", -24.0)
+	if bool(settings.getv("ai_guide")) and ai_health_http:
+		ai_health_http.request(_ai_endpoint() + "/api/tags") # warm-up only
 
 func _close_dialogue() -> void:
+	_cancel_ai()
+	ai_mode = "main"
+	if ai_input_row:
+		ai_input_row.visible = false
 	dialogue.close()
 	if dialogue_panel:
 		dialogue_panel.visible = false
@@ -1583,7 +1729,7 @@ func _refresh_dialogue() -> void:
 		var b := Button.new()
 		b.text = ("▶ " if i == dialogue.selected else "   ") + str(ch.text)
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.custom_minimum_size = Vector2(520, 38)
+		b.custom_minimum_size = Vector2(520, 34)
 		b.add_theme_font_size_override("font_size", 16)
 		var idx: int = i
 		b.pressed.connect(func(): _choose_dialogue(idx))
@@ -1595,6 +1741,9 @@ func _choose_dialogue(idx := -1) -> void:
 		return
 	if sfx: sfx.play("confirm", -22.0)
 	var st = GameState.current_state
+	if id.begins_with("chip_"):
+		_ask_ai(str(LlmGuide.CHIPS[int(id.trim_prefix("chip_"))][1]))
+		return
 	match id:
 		"route":
 			var lines: Array = []
@@ -1619,10 +1768,163 @@ func _choose_dialogue(idx := -1) -> void:
 			dialogue.line = txt
 		"hint":
 			dialogue.line = objective.objective_text() + " " + _quest_compass_hint()
+		"ask_ai":
+			_show_ai_ask()
+			return
+		"ai_back":
+			ai_mode = "main"
+			if ai_input_row:
+				ai_input_row.visible = false
+			dialogue.choices = _dialogue_choices_main()
+			dialogue.selected = 0
 		"leave":
 			_close_dialogue()
 			return
 	_refresh_dialogue()
+
+
+func _show_ai_ask() -> void:
+	ai_mode = "ask"
+	dialogue.line = "Ask, then. The road answers through me — short and true."
+	var choices: Array = []
+	for i in LlmGuide.CHIPS.size():
+		choices.append({"id": "chip_%d" % i, "text": str(LlmGuide.CHIPS[i][0])})
+	choices.append({"id": "ai_back", "text": "Back"})
+	dialogue.choices = choices
+	dialogue.selected = 0
+	if ai_input_row:
+		ai_input_row.visible = true
+		ai_input.text = ""
+	_refresh_dialogue()
+
+func _cost_line(from_id: String, to_id: String) -> String:
+	var c := _route_cost(from_id, to_id)
+	if c.is_empty():
+		return "none (end of the road)"
+	return "to %s: %d m road, +%d m climb, cost %.1f in %s weather" % [
+		ScenarioCatalog.region_label(to_id), int(round(c.distance_m)),
+		int(round(c.climb_m)), c.cost, str(GameState.current_state.weather)]
+
+func _ai_facts() -> Dictionary:
+	var st = GameState.current_state
+	var order := ["northern_living_place", "mesoamerican_crossroads", "andean_roads"]
+	var idx := order.find(dialogue_hub)
+	return {
+		"hub_name": ScenarioCatalog.region_label(dialogue_hub),
+		"objective_text": objective.objective_text(),
+		"provisions": int(st.provisions), "fatigue": int(st.fatigue),
+		"season": str(st.season), "tick": int(st.tick),
+		"weather": str(st.weather),
+		"forecast_text": TerrainCost.forecast_text(st.tick, dialogue_hub),
+		"north_cost_line": _cost_line(dialogue_hub, order[idx - 1]) if idx > 0 else "none (end of the road)",
+		"south_cost_line": _cost_line(dialogue_hub, order[idx + 1]) if idx < 2 else "none (end of the road)",
+		"quest_state": objective.chapter2_stage,
+		"caches": objective.cache_count(), "bundles": objective.bundle_count(),
+		"viewpoints": objective.viewpoint_count(),
+	}
+
+func _ask_ai(question: String) -> void:
+	var q := question.strip_edges().substr(0, LlmGuide.MAX_QUESTION_CHARS)
+	if q.is_empty() or ai_pending or not dialogue.open:
+		return
+	if not bool(settings.getv("ai_guide")):
+		_ai_fallback("disabled")
+		return
+	ai_question = q
+	ai_facts = _ai_facts()
+	ai_repair_tried = false
+	_send_ai(false)
+
+func _send_ai(repair: bool) -> void:
+	ai_pending = true
+	ai_mode = "thinking"
+	ai_thinking_since = Time.get_ticks_msec() / 1000.0
+	ai_request_id += 1
+	var history: Array = ai_history.get(dialogue_hub, [])
+	var msgs := LlmGuide.build_messages(dialogue_hub, ai_facts, history, ai_question, repair)
+	var body := JSON.stringify(LlmGuide.request_body(str(settings.getv("ai_model")), msgs))
+	dialogue.line = "The guide considers the road…"
+	dialogue.choices = [{"id": "ai_back", "text": "Let it rest (Esc/B)"}]
+	dialogue.selected = 0
+	if ai_input_row:
+		ai_input_row.visible = false
+	_refresh_dialogue()
+	var err := ai_http.request(_ai_endpoint() + "/api/chat",
+		PackedStringArray(["Content-Type: application/json"]),
+		HTTPClient.METHOD_POST, body)
+	if err != OK:
+		ai_pending = false
+		_ai_fallback("unreachable")
+
+func _cancel_ai() -> void:
+	if ai_pending:
+		ai_request_id += 1 # late response discarded by token check
+		ai_pending = false
+		if ai_http:
+			ai_http.cancel_request()
+
+func _ai_fallback(reason: String) -> void:
+	ai_pending = false
+	ai_mode = "main"
+	ai_fallback_variant += 1
+	dialogue.line = LlmGuide.fallback_line(reason, ai_fallback_variant)
+	dialogue.choices = _dialogue_choices_main()
+	dialogue.selected = 0
+	if ai_input_row:
+		ai_input_row.visible = false
+	_add_journal("Guide answers from memory — local AI unavailable (%s)." % reason)
+	_refresh_dialogue()
+
+func _on_ai_completed(result: int, code: int, _h: PackedStringArray, body: PackedByteArray) -> void:
+	if not ai_pending:
+		return # cancelled; late response ignored
+	ai_pending = false
+	if result == HTTPRequest.RESULT_TIMEOUT:
+		_ai_fallback("timeout")
+		return
+	if result != HTTPRequest.RESULT_SUCCESS:
+		_ai_fallback("unreachable")
+		return
+	if code == 404:
+		_ai_fallback("model_missing")
+		return
+	if code != 200:
+		_ai_fallback("unreachable")
+		return
+	var env := LlmGuide.envelope_content(body.get_string_from_utf8())
+	if not env.ok:
+		_ai_repair_or_fallback("off_schema")
+		return
+	var parsed := LlmGuide.parse_reply(str(env.content), ai_facts)
+	if not parsed.ok:
+		_ai_repair_or_fallback(str(parsed.reason))
+		return
+	# Validated reply only. Emotion tints the title; nothing else changes.
+	ai_mode = "ask"
+	dialogue.line = str(parsed.reply)
+	var tints := {"warm": Color(1.0, 0.8, 0.55), "wry": Color(0.85, 0.95, 0.7),
+		"concerned": Color(0.75, 0.85, 1.0), "proud": Color(1.0, 0.88, 0.62),
+		"weary": Color(0.8, 0.78, 0.72), "neutral": Color(1.0, 0.88, 0.62)}
+	dialogue_title.add_theme_color_override("font_color",
+		tints.get(str(parsed.emotion), Color(1.0, 0.88, 0.62)))
+	var history: Array = ai_history.get(dialogue_hub, [])
+	history.append({"q": ai_question, "a": str(parsed.reply)})
+	ai_history[dialogue_hub] = LlmGuide.trim_history(history)
+	if sfx: sfx.play("blip", -24.0)
+	_show_ai_ask_keep_line()
+
+func _show_ai_ask_keep_line() -> void:
+	var line: String = dialogue.line
+	_show_ai_ask()
+	dialogue.line = line
+	_refresh_dialogue()
+
+func _ai_repair_or_fallback(reason: String) -> void:
+	if not ai_repair_tried:
+		ai_repair_tried = true
+		_send_ai(true) # exactly one repair retry
+	else:
+		_ai_fallback(reason)
 
 func _quest_compass_hint() -> String:
 	var target := _quest_target_pos()
@@ -1654,6 +1956,11 @@ func _quest_target_pos() -> Vector3:
 func _process(delta: float) -> void:
 	if pause_open:
 		return
+	if ai_pending and dialogue.open:
+		var dots := 1 + int(Time.get_ticks_msec() / 400) % 3
+		var stall := "The guide considers the road" + ".".repeat(dots)
+		if dialogue_body and dialogue_body.text != stall:
+			dialogue_body.text = stall
 	day_t = fmod(day_t + delta * 0.004, 1.0)
 	_apply_day()
 	var state = GameState.current_state
@@ -2220,7 +2527,21 @@ func _input(event: InputEvent) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	# Esc stack: dialogue > pause > title. Esc never quits directly.
 	if event.is_action_pressed("pause_game"):
-		if dialogue.open:
+		if dialogue.open and ai_pending:
+			_cancel_ai()
+			ai_mode = "main"
+			dialogue.line = "The guide lets the question rest."
+			dialogue.choices = _dialogue_choices_main()
+			dialogue.selected = 0
+			_refresh_dialogue()
+		elif dialogue.open and ai_mode == "ask":
+			ai_mode = "main"
+			if ai_input_row:
+				ai_input_row.visible = false
+			dialogue.choices = _dialogue_choices_main()
+			dialogue.selected = 0
+			_refresh_dialogue()
+		elif dialogue.open:
 			_close_dialogue()
 		elif title_open:
 			pass
@@ -2234,6 +2555,8 @@ func _unhandled_input(event: InputEvent) -> void:
 	if pause_open:
 		return
 	if dialogue.open:
+		if ai_input and ai_input.visible and ai_input.has_focus():
+			return # typing; Enter submits via LineEdit, Esc handled above
 		if event.is_action_pressed("move_forward") or event.is_action_pressed("ui_up"):
 			dialogue.move(-1)
 			_refresh_dialogue()
@@ -2346,6 +2669,27 @@ func _apply_place(place: String) -> void:
 		"pause":
 			_teleport_player(_hub_spawn("northern_living_place"))
 			cam_yaw = PI
+			_set_pause(true)
+		"ai_dialogue", "ai_fallback":
+			_teleport_player(_hub_spawn("mesoamerican_crossroads"))
+			GameState.current_state.current_location_id = &"mesoamerican_crossroads"
+			cam_yaw = PI
+			cam_dist = 14.0
+			settings.setv("ai_guide", true)
+			_open_dialogue("mesoamerican_crossroads")
+			_show_ai_ask()
+			if place == "ai_dialogue":
+				dialogue.line = "Rain is expected soon, traveler. The road south climbs; rest sheltered at the campfire if the storm catches you. (fictional-terrain estimate, not surveyed data)"
+			else:
+				dialogue.line = LlmGuide.fallback_line("unreachable", 0)
+				dialogue.choices = _dialogue_choices_main()
+				if ai_input_row:
+					ai_input_row.visible = false
+			_refresh_dialogue()
+		"ai_settings":
+			_teleport_player(_hub_spawn("northern_living_place"))
+			cam_yaw = PI
+			settings.setv("ai_guide", true)
 			_set_pause(true)
 		"npcs":
 			_teleport_player(_hub_spawn("mesoamerican_crossroads") + Vector3(0, 0, 3.0))
